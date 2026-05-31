@@ -235,6 +235,60 @@ Add read-only directories:
 Brace expansion is done by the shell before `abwrap` receives the arguments, so
 commands like `-b ~/{wiki,coach}` work as expected.
 
+## Project Config
+
+If the project directory contains a `.abwrap` file, `abwrap` loads additional
+read-only and read-write binds from it before starting the sandbox.
+
+The file format is one bind per line:
+
+```text
+# .abwrap
+ro ~/wiki
+ro ~/notes
+rw ./generated
+rw ~/tmp
+```
+
+Blank lines are ignored, and `#` starts a comment. Paths beginning with `~/`
+are resolved under the real home directory. Relative paths are resolved from
+the project directory, even when `abwrap -C DIR` is run from another location.
+
+Before applying the binds, `abwrap` prints the resolved paths and asks for
+confirmation:
+
+```text
+.abwrap found in /home/alf/project
+
+Read-only binds:
+  /home/alf/wiki
+
+Read-write binds:
+  /home/alf/project/generated
+
+Press Enter to continue, or Ctrl-C to abort.
+```
+
+Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`, `~/.aws`,
+`~/.config/gh`, `~/.kube`, `~/.agents`, `/etc`, and `/usr/local/bin` are still
+allowed, but they are marked dangerous and require a typed acknowledgement:
+
+```text
+Type "allow dangerous binds" to continue, or Ctrl-C to abort.
+```
+
+Useful project-config options:
+
+```sh
+./abwrap --no-project-config -- codex
+./abwrap --yes-project-config -- codex
+./abwrap --allow-dangerous-project-config -- codex
+```
+
+`--yes-project-config` accepts non-dangerous `.abwrap` binds without prompting.
+`--allow-dangerous-project-config` accepts all `.abwrap` binds without
+prompting.
+
 ## Persistent Home Paths
 
 Some tools write directly into home dotdirs instead of respecting XDG paths.

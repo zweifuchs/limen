@@ -122,6 +122,16 @@ Options:
       shared agent SSH directory (~/.agents/ssh). Useful when you
       intentionally need access to the host's SSH keys and known_hosts.
 
+  --no-project-config
+      Do not load .abwrap from the project directory.
+
+  --yes-project-config
+      Accept non-dangerous .abwrap binds without an interactive prompt.
+
+  --allow-dangerous-project-config
+      Accept dangerous .abwrap binds without an interactive prompt.
+      This also accepts non-dangerous .abwrap binds.
+
   -h, --help
       Show this help text.
 
@@ -213,6 +223,9 @@ Examples:
   $PROGRAM --real-ssh -- codex
       Use the real ~/.ssh read-only for this run.
 
+  $PROGRAM --yes-project-config -- codex
+      Load non-dangerous project-local .abwrap binds non-interactively.
+
   $PROGRAM
       Start bash in the current project using ~/.agents/state/default.
 EOF
@@ -258,6 +271,14 @@ trim_preset_line() {
   printf '%s\n' "$line"
 }
 
+trim_line() {
+  local line="$1"
+
+  line="${line#"${line%%[![:space:]]*}"}"
+  line="${line%"${line##*[![:space:]]}"}"
+  printf '%s\n' "$line"
+}
+
 expand_preset_arg() {
   case "$1" in
     \~/*)
@@ -267,6 +288,222 @@ expand_preset_arg() {
       printf '%s\n' "$1"
       ;;
   esac
+}
+
+expand_project_config_path() {
+  case "$1" in
+    \~)
+      printf '%s\n' "$REAL_HOME"
+      ;;
+    \~/*)
+      printf '%s\n' "$REAL_HOME/${1#\~/}"
+      ;;
+    /*)
+      printf '%s\n' "$1"
+      ;;
+    *)
+      printf '%s\n' "$PROJECT/$1"
+      ;;
+  esac
+}
+
+path_is_or_under() {
+  local path="$1"
+  local parent="$2"
+
+  [[ "$path" == "$parent" || "$path" == "$parent"/* ]]
+}
+
+is_dangerous_project_bind() {
+  local path="$1"
+  local sensitive
+  local exact_sensitive_paths=(
+    "/"
+    "$REAL_HOME"
+  )
+  local subtree_sensitive_paths=(
+    "/etc"
+    "/usr/local/bin"
+    "$REAL_HOME/.ssh"
+    "$REAL_HOME/.gnupg"
+    "$REAL_HOME/.aws"
+    "$REAL_HOME/.config/gh"
+    "$REAL_HOME/.kube"
+    "$AGENTS_HOME"
+  )
+
+  for sensitive in "${exact_sensitive_paths[@]}"; do
+    if [[ "$path" == "$sensitive" ]]; then
+      return 0
+    fi
+  done
+
+  for sensitive in "${subtree_sensitive_paths[@]}"; do
+    if path_is_or_under "$path" "$sensitive"; then
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+tty_red() {
+  if [[ -t 2 ]]; then
+    printf '\033[1;31m'
+  fi
+}
+
+tty_reset() {
+  if [[ -t 2 ]]; then
+    printf '\033[0m'
+  fi
+}
+
+confirm_from_tty() {
+  local prompt="$1"
+  local expected="${2:-}"
+  local reply
+  local tty_fd
+
+  if ! { exec {tty_fd}<>/dev/tty; } 2>/dev/null; then
+    return 1
+  fi
+
+  if [[ -n "$expected" ]]; then
+    printf '%s\n> ' "$prompt" >&"$tty_fd"
+    IFS= read -r reply <&"$tty_fd" || {
+      exec {tty_fd}>&-
+      return 1
+    }
+    exec {tty_fd}>&-
+    [[ "$reply" == "$expected" ]]
+  else
+    printf '%s' "$prompt" >&"$tty_fd"
+    IFS= read -r reply <&"$tty_fd" || {
+      exec {tty_fd}>&-
+      return 1
+    }
+    exec {tty_fd}>&-
+  fi
+}
+
+print_project_config_binds() {
+  local i
+
+  printf '.abwrap found in %s\n\n' "$PROJECT_CONFIG_DIR" >&2
+
+  if [[ "${#PROJECT_CONFIG_RO_BINDS[@]}" -gt 0 ]]; then
+    printf 'Read-only binds:\n' >&2
+    for i in "${!PROJECT_CONFIG_RO_BINDS[@]}"; do
+      printf '  %s' "${PROJECT_CONFIG_RO_BINDS[$i]}" >&2
+      if [[ "${PROJECT_CONFIG_RO_DANGEROUS[$i]}" == "1" ]]; then
+        printf '  ' >&2
+        tty_red >&2
+        printf 'DANGEROUS' >&2
+        tty_reset >&2
+      fi
+      printf '\n' >&2
+    done
+    printf '\n' >&2
+  fi
+
+  if [[ "${#PROJECT_CONFIG_RW_BINDS[@]}" -gt 0 ]]; then
+    printf 'Read-write binds:\n' >&2
+    for i in "${!PROJECT_CONFIG_RW_BINDS[@]}"; do
+      printf '  %s' "${PROJECT_CONFIG_RW_BINDS[$i]}" >&2
+      if [[ "${PROJECT_CONFIG_RW_DANGEROUS[$i]}" == "1" ]]; then
+        printf '  ' >&2
+        tty_red >&2
+        printf 'DANGEROUS' >&2
+        tty_reset >&2
+      fi
+      printf '\n' >&2
+    done
+    printf '\n' >&2
+  fi
+}
+
+load_project_config() {
+  local file="$PROJECT/.abwrap"
+  local file_mode
+  local mode
+  local rest
+  local line
+  local path
+  local resolved
+  local dangerous
+  local has_dangerous=0
+
+  [[ "$PROJECT_CONFIG_MODE" != "off" ]] || return 0
+  [[ -e "$file" ]] || return 0
+  [[ -f "$file" && ! -L "$file" ]] || die ".abwrap must be a regular file: $file"
+  file_mode="$(stat -c '%a' "$file")"
+  (( (8#$file_mode & 022) == 0 )) || die ".abwrap must not be group/world-writable: $file"
+
+  PROJECT_CONFIG_DIR="$PROJECT"
+  PROJECT_CONFIG_RO_BINDS=()
+  PROJECT_CONFIG_RW_BINDS=()
+  PROJECT_CONFIG_RO_DANGEROUS=()
+  PROJECT_CONFIG_RW_DANGEROUS=()
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    line="$(trim_line "$line")"
+    [[ -n "$line" ]] || continue
+
+    mode="${line%%[[:space:]]*}"
+    rest="${line#"$mode"}"
+    path="$(trim_line "$rest")"
+    [[ -n "$path" ]] || die ".abwrap entry requires a path: $line"
+
+    case "$mode" in
+      ro|rw)
+        ;;
+      *)
+        die ".abwrap only supports 'ro PATH' and 'rw PATH': $line"
+        ;;
+    esac
+
+    resolved="$(realpath_m "$(expand_project_config_path "$path")")"
+    [[ -d "$resolved" ]] || die ".abwrap bind source is not a directory: $resolved"
+
+    dangerous=0
+    if is_dangerous_project_bind "$resolved"; then
+      dangerous=1
+      has_dangerous=1
+    fi
+
+    case "$mode" in
+      ro)
+        PROJECT_CONFIG_RO_BINDS+=("$resolved")
+        PROJECT_CONFIG_RO_DANGEROUS+=("$dangerous")
+        ;;
+      rw)
+        PROJECT_CONFIG_RW_BINDS+=("$resolved")
+        PROJECT_CONFIG_RW_DANGEROUS+=("$dangerous")
+        ;;
+    esac
+  done < "$file"
+
+  [[ "${#PROJECT_CONFIG_RO_BINDS[@]}" -gt 0 || "${#PROJECT_CONFIG_RW_BINDS[@]}" -gt 0 ]] || return 0
+
+  print_project_config_binds
+
+  if [[ "$has_dangerous" == "1" ]]; then
+    if [[ "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
+      tty_red >&2
+      printf 'Dangerous .abwrap binds can expose credentials or allow persistent host changes.\n' >&2
+      tty_reset >&2
+      confirm_from_tty 'Type "allow dangerous binds" to continue, or Ctrl-C to abort.' 'allow dangerous binds' \
+        || die "dangerous .abwrap binds were not accepted"
+    fi
+  elif [[ "$PROJECT_CONFIG_MODE" != "yes" && "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
+    confirm_from_tty 'Press Enter to continue, or Ctrl-C to abort.' \
+      || die ".abwrap binds were not accepted"
+  fi
+
+  EXTRA_RO_BINDS+=("${PROJECT_CONFIG_RO_BINDS[@]}")
+  EXTRA_BINDS+=("${PROJECT_CONFIG_RW_BINDS[@]}")
 }
 
 load_preset() {
@@ -375,7 +612,7 @@ expand_presets() {
 
 is_wrapper_option() {
   case "$1" in
-    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--persist|--home|--agent-tools|--agent-tools-dir|--net|--no-net|--real-ssh|-h|--help)
+    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--persist|--home|--agent-tools|--agent-tools-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-h|--help)
       return 0
       ;;
     *)
@@ -410,6 +647,12 @@ NET_EXPLICIT=0
 REAL_SSH=0
 AGENT_TOOLS_MODE="read"
 AGENT_TOOLS_DIR=""
+PROJECT_CONFIG_MODE="prompt"
+PROJECT_CONFIG_DIR=""
+PROJECT_CONFIG_RO_BINDS=()
+PROJECT_CONFIG_RW_BINDS=()
+PROJECT_CONFIG_RO_DANGEROUS=()
+PROJECT_CONFIG_RW_DANGEROUS=()
 
 expand_presets "$@"
 if [[ "${PRESET_EXPANDED:-0}" == "1" ]]; then
@@ -576,6 +819,21 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
 
+    --no-project-config)
+      PROJECT_CONFIG_MODE="off"
+      shift
+      ;;
+
+    --yes-project-config)
+      PROJECT_CONFIG_MODE="yes"
+      shift
+      ;;
+
+    --allow-dangerous-project-config)
+      PROJECT_CONFIG_MODE="dangerous"
+      shift
+      ;;
+
     --)
       shift
       CMD=("$@")
@@ -651,6 +909,8 @@ fi
 if [[ "$AGENT_STATE" == "/" ]]; then
   die "refusing to use / as agent state"
 fi
+
+load_project_config
 
 mkdir -p \
   "$AGENTS_HOME" \
