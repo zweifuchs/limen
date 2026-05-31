@@ -1,0 +1,894 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROGRAM="$(basename "$0")"
+
+usage() {
+  cat <<EOF
+Usage:
+  $PROGRAM [options] [--] [command...]
+
+Sandbox agent work with bubblewrap.
+
+Default behavior:
+  - Host filesystem is mounted read-only.
+  - Current project/CWD is writable.
+  - Real HOME path remains HOME: $HOME
+  - Default profile is external: real HOME is hidden behind an empty tmpfs.
+  - Per-harness state is stored under ~/.agents/state/<agent>.
+  - ~/.ssh is the shared agent SSH directory from ~/.agents/ssh.
+  - ~/.agents/tools is mounted read-only and ~/.agents/tools/bin is on PATH.
+  - ~/.tools is mounted read-only when present, so Node/nodenv shims work.
+  - Network is enabled by default.
+
+Options:
+  -C, --project DIR
+      Project directory to use as sandbox working directory.
+      Default: \$PROJECT or current directory.
+
+  --profile MODE
+      Apply a preset trust profile.
+
+      Modes:
+        external  Hide real HOME. Default.
+        local     Show real HOME read-only. Explicit -b paths remain writable.
+        locked    Hide real HOME and make project/CWD read-only unless
+                  --cwd write is supplied. /tmp and /var/tmp remain
+                  writable tmpfs scratch.
+
+  -p, --preset NAME
+      Load wrapper arguments and an optional default command from:
+        ~/.agents/presets/NAME
+
+      Presets are defaults. Wrapper options after -p/--preset are still
+      parsed normally and are added after the preset's wrapper options.
+      A command after -- overrides the preset command.
+
+      Examples:
+        $PROGRAM -p hermes -b ~/tmp ~/wiki
+        $PROGRAM -p hermes -b ~/tmp ~/wiki -- hermes --some-flag
+
+  --agent NAME
+      State bucket name under ~/.agents/state.
+      Default: basename of the command, or "default" when no command is given.
+
+  --cwd MODE
+      Controls access to the project/CWD.
+
+      Modes:
+        write    Project/CWD is writable. Default.
+        read     Project/CWD is read-only.
+                 Writable exceptions can be added with -b.
+
+  -b, --bind DIR...
+      Bind one or more extra directories read-write.
+      May be repeated.
+      Supports shell brace expansion.
+
+  -r, --ro-bind DIR...
+      Bind one or more extra directories read-only.
+      May be repeated.
+      Supports shell brace expansion.
+
+  --persist HOME_RELATIVE_PATH
+      Persist one home-relative directory without exposing the rest of HOME.
+      May be repeated.
+      The pi agent also persists ~/.pi automatically when HOME is hidden.
+
+      Example:
+        --persist .config/hermes-agent
+
+      Inside sandbox:
+        ~/.config/hermes-agent
+
+      Backed by:
+        ~/.agents/state/<agent>/home/.config/hermes-agent
+
+  --home MODE
+      Overrides profile HOME behavior.
+
+      Modes:
+        hidden   Hide real HOME with an empty tmpfs overlay.
+                 HOME still points to the normal path, e.g. /home/alf.
+                 Only explicit binds such as ~/.agents state, ~/.ssh,
+                 ~/.tools, project, --persist, and -b paths appear.
+
+        read     Real HOME is visible read-only.
+                 Writable exceptions can be added with -b.
+
+        write    Real HOME is visible writable.
+                 Deliberate full-home write access.
+
+  --agent-tools MODE
+      Controls ~/.agents/tools.
+
+      Modes:
+        read     Mount read-only and add ~/.agents/tools/bin to PATH. Default.
+        write    Mount writable and add ~/.agents/tools/bin to PATH.
+        none     Do not mount ~/.agents/tools or add it to PATH.
+
+  --agent-tools-dir DIR
+      Override shared agent tools directory.
+      Default: ~/.agents/tools
+
+  --net
+      Enable network access.
+
+  --no-net
+      Disable network access with --unshare-net.
+
+  --real-ssh
+      Mount the real ~/.ssh directory read-only instead of the
+      shared agent SSH directory (~/.agents/ssh). Useful when you
+      intentionally need access to the host's SSH keys and known_hosts.
+
+  -h, --help
+      Show this help text.
+
+Environment:
+  PROJECT
+      Project directory if --project is not supplied.
+
+  AGENTS_HOME
+      Top-level agent state directory.
+      Default: ~/.agents
+
+  AGENT_NAME
+      State bucket name if --agent is not supplied.
+
+  AGENT_PROFILE
+      Profile if --profile is not supplied.
+      Default: external
+
+  NET
+      Network toggle if --net / --no-net are not supplied.
+      NET=0 disables network.
+      Any other value enables network.
+
+  PI_HOME
+      Backward-compatibility fallback for first-run SSH migration only.
+      Default: ~/.pi
+
+Layouts outside sandbox:
+  ~/.agents/ssh/
+  ~/.agents/tools/
+  ~/.agents/state/<agent>/{cache,config,share,home,bin}
+
+Layouts inside sandbox:
+  ~/.ssh
+  ~/.agents/tools
+  XDG_CACHE_HOME=~/.agents/state/<agent>/cache
+  XDG_CONFIG_HOME=~/.agents/state/<agent>/config
+  XDG_DATA_HOME=~/.agents/state/<agent>/share
+
+Examples:
+  $PROGRAM -- codex
+      Start Codex in the current project with the default external profile.
+
+  $PROGRAM -b ~/tmp --persist .codex -- codex --dangerously-bypass-approvals-and-sandbox
+      Start Codex with ~/tmp writable and isolated Codex home state.
+
+  $PROGRAM --home hidden -b ~/{tmp,.codex} -- codex --dangerously-bypass-approvals-and-sandbox
+      Older Codex pattern: hidden HOME, but real ~/tmp and ~/.codex writable.
+
+  $PROGRAM --profile local -b ~/{wiki,coach} -- pi
+      Start Pi for local llama.cpp work with real HOME readable and wiki/coach writable.
+
+  $PROGRAM -p agy
+      Start using the agy preset and its default command.
+
+  $PROGRAM -p pi -b ~/extra
+      Start using the pi preset with an extra writable bind.
+
+  $PROGRAM -p pi -- bash
+      Start using the pi preset but override its default command with bash.
+
+  $PROGRAM -p hermes -b ~/tmp ~/wiki
+      Start using the hermes preset with extra writable binds.
+
+  $PROGRAM --profile local -b ~/{wiki,coach} -- hermes-agent
+      Start Hermes with a local-model trust profile.
+
+  $PROGRAM -b ~/{wiki,coach} -- codex
+      Start an external harness with only wiki/coach writable from HOME.
+
+  $PROGRAM --persist .config/hermes-agent -- hermes-agent
+      Persist a specific HOME config directory for Hermes.
+
+  $PROGRAM --agent-tools write -- codex
+      Let Codex install or modify shared agent tools.
+
+  $PROGRAM --agent-tools none -- codex
+      Start Codex without the shared agent tools mount.
+
+  $PROGRAM --cwd read -b ./plan -- pi
+      Current project read-only, but ./plan writable.
+
+  $PROGRAM --profile locked -- some-command
+      Hidden HOME with project/CWD read-only and writable tmpfs scratch.
+
+  $PROGRAM --no-net -- pi
+      Start Pi without network.
+
+  $PROGRAM --real-ssh -- codex
+      Use the real ~/.ssh read-only for this run.
+
+  $PROGRAM
+      Start bash in the current project using ~/.agents/state/default.
+EOF
+}
+
+die() {
+  echo "$PROGRAM: $*" >&2
+  exit 1
+}
+
+realpath_m() {
+  realpath -m "$1"
+}
+
+sanitize_agent_name() {
+  local name="$1"
+  name="$(basename "$name")"
+  name="${name//[^A-Za-z0-9._-]/_}"
+  name="${name#.}"
+  [[ -n "$name" ]] || name="default"
+  printf '%s\n' "$name"
+}
+
+has_persist_path() {
+  local needle="$1"
+  local path
+
+  for path in "${PERSIST_PATHS[@]}"; do
+    if [[ "$path" == "$needle" ]]; then
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+trim_preset_line() {
+  local line="$1"
+
+  line="${line%%#*}"
+  line="${line#"${line%%[![:space:]]*}"}"
+  line="${line%"${line##*[![:space:]]}"}"
+  printf '%s\n' "$line"
+}
+
+expand_preset_arg() {
+  case "$1" in
+    \~/*)
+      printf '%s\n' "$HOME/${1#\~/}"
+      ;;
+    *)
+      printf '%s\n' "$1"
+      ;;
+  esac
+}
+
+load_preset() {
+  local name="$1"
+  local file="$HOME/.agents/presets/$name"
+  local in_command=0
+  local line
+
+  [[ -f "$file" ]] || die "preset not found: $file"
+
+  PRESET_ARGS=()
+  PRESET_CMD=()
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$(trim_preset_line "$line")"
+    [[ -n "$line" ]] || continue
+
+    if [[ "$line" == "---" ]]; then
+      in_command=1
+      continue
+    fi
+
+    line="$(expand_preset_arg "$line")"
+    if [[ "$in_command" == "1" ]]; then
+      PRESET_CMD+=("$line")
+    else
+      PRESET_ARGS+=("$line")
+    fi
+  done < "$file"
+}
+
+expand_presets() {
+  local original_args=("$@")
+  local cleaned_args=()
+  local user_wrapper_args=()
+  local user_cmd=()
+  local expanded_args=()
+  local preset_name=""
+  local saw_preset=0
+  local saw_explicit_command=0
+  local i=0
+  local arg
+
+  while [[ "$i" -lt "${#original_args[@]}" ]]; do
+    arg="${original_args[$i]}"
+
+    if [[ "$arg" == "--" ]]; then
+      while [[ "$i" -lt "${#original_args[@]}" ]]; do
+        cleaned_args+=("${original_args[$i]}")
+        ((i += 1))
+      done
+      break
+    fi
+
+    case "$arg" in
+      -p|--preset)
+        [[ "$saw_preset" == "0" ]] || die "only one preset may be specified"
+        ((i += 1))
+        [[ "$i" -lt "${#original_args[@]}" ]] || die "$arg requires a preset name"
+        preset_name="${original_args[$i]}"
+        [[ -n "$preset_name" ]] || die "$arg requires a preset name"
+        [[ "$preset_name" != "--" ]] || die "$arg requires a preset name"
+        [[ "$preset_name" != */* ]] || die "preset name cannot contain /: $preset_name"
+        saw_preset=1
+        ((i += 1))
+        ;;
+      *)
+        cleaned_args+=("$arg")
+        ((i += 1))
+        ;;
+    esac
+  done
+
+  [[ "$saw_preset" == "1" ]] || return 0
+
+  load_preset "$preset_name"
+  PRESET_EXPANDED=1
+
+  i=0
+  while [[ "$i" -lt "${#cleaned_args[@]}" ]]; do
+    arg="${cleaned_args[$i]}"
+    if [[ "$arg" == "--" ]]; then
+      saw_explicit_command=1
+      ((i += 1))
+      while [[ "$i" -lt "${#cleaned_args[@]}" ]]; do
+        user_cmd+=("${cleaned_args[$i]}")
+        ((i += 1))
+      done
+      break
+    fi
+
+    user_wrapper_args+=("$arg")
+    ((i += 1))
+  done
+
+  expanded_args=("${PRESET_ARGS[@]}" "${user_wrapper_args[@]}")
+  if [[ "$saw_explicit_command" == "1" ]]; then
+    expanded_args+=(-- "${user_cmd[@]}")
+  elif [[ "${#PRESET_CMD[@]}" -gt 0 ]]; then
+    expanded_args+=(-- "${PRESET_CMD[@]}")
+  fi
+
+  set -- "${expanded_args[@]}"
+  EXPANDED_ARGV=("$@")
+}
+
+is_wrapper_option() {
+  case "$1" in
+    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--persist|--home|--agent-tools|--agent-tools-dir|--net|--no-net|--real-ssh|-h|--help)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+PROJECT="${PROJECT:-$PWD}"
+AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
+OLD_PI_HOME="${PI_HOME:-$HOME/.pi}"
+
+REAL_HOME="$(realpath_m "$HOME")"
+
+EXTRA_BINDS=()
+EXTRA_RO_BINDS=()
+PERSIST_PATHS=()
+CMD=()
+PRESET_ARGS=()
+PRESET_CMD=()
+EXPANDED_ARGV=()
+PRESET_EXPANDED=0
+
+PROFILE="${AGENT_PROFILE:-external}"
+AGENT_NAME="${AGENT_NAME:-}"
+AGENT_NAME_EXPLICIT=0
+HOME_MODE=""
+CWD_MODE="write"
+CWD_EXPLICIT=0
+NET_MODE="${NET:-1}"
+NET_EXPLICIT=0
+REAL_SSH=0
+AGENT_TOOLS_MODE="read"
+AGENT_TOOLS_DIR=""
+
+expand_presets "$@"
+if [[ "${PRESET_EXPANDED:-0}" == "1" ]]; then
+  set -- "${EXPANDED_ARGV[@]}"
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+
+    -C|--project)
+      shift
+      [[ $# -gt 0 ]] || die "--project requires a directory"
+      PROJECT="$1"
+      shift
+      ;;
+
+    --profile)
+      shift
+      [[ $# -gt 0 ]] || die "--profile requires one of: external, local, locked"
+      case "$1" in
+        external|local|locked)
+          PROFILE="$1"
+          ;;
+        *)
+          die "--profile must be one of: external, local, locked"
+          ;;
+      esac
+      shift
+      ;;
+
+    --agent)
+      shift
+      [[ $# -gt 0 ]] || die "--agent requires a name"
+      AGENT_NAME="$(sanitize_agent_name "$1")"
+      AGENT_NAME_EXPLICIT=1
+      shift
+      ;;
+
+    --cwd)
+      shift
+      [[ $# -gt 0 ]] || die "--cwd requires one of: read, write"
+      case "$1" in
+        read|write)
+          CWD_MODE="$1"
+          CWD_EXPLICIT=1
+          ;;
+        *)
+          die "--cwd must be one of: read, write"
+          ;;
+      esac
+      shift
+      ;;
+
+    -b|--bind)
+      shift
+      [[ $# -gt 0 ]] || die "--bind requires at least one path"
+
+      got_bind=0
+      while [[ $# -gt 0 ]]; do
+        if is_wrapper_option "$1"; then
+          break
+        fi
+
+        case "$1" in
+          -*)
+            die "unknown option while parsing --bind: $1"
+            ;;
+          *)
+            EXTRA_BINDS+=("$1")
+            got_bind=1
+            shift
+            ;;
+        esac
+      done
+
+      [[ "$got_bind" == "1" ]] || die "--bind requires at least one path"
+      ;;
+
+    -r|--ro-bind)
+      shift
+      [[ $# -gt 0 ]] || die "--ro-bind requires at least one path"
+
+      got_ro_bind=0
+      while [[ $# -gt 0 ]]; do
+        if is_wrapper_option "$1"; then
+          break
+        fi
+
+        case "$1" in
+          -*)
+            die "unknown option while parsing --ro-bind: $1"
+            ;;
+          *)
+            EXTRA_RO_BINDS+=("$1")
+            got_ro_bind=1
+            shift
+            ;;
+        esac
+      done
+
+      [[ "$got_ro_bind" == "1" ]] || die "--ro-bind requires at least one path"
+      ;;
+
+    --persist)
+      shift
+      [[ $# -gt 0 ]] || die "--persist requires a home-relative path"
+      PERSIST_PATHS+=("$1")
+      shift
+      ;;
+
+    --home)
+      shift
+      [[ $# -gt 0 ]] || die "--home requires one of: hidden, read, write"
+      case "$1" in
+        hidden|read|write)
+          HOME_MODE="$1"
+          ;;
+        *)
+          die "--home must be one of: hidden, read, write"
+          ;;
+      esac
+      shift
+      ;;
+
+    --agent-tools)
+      shift
+      [[ $# -gt 0 ]] || die "--agent-tools requires one of: read, write, none"
+      case "$1" in
+        read|write|none)
+          AGENT_TOOLS_MODE="$1"
+          ;;
+        *)
+          die "--agent-tools must be one of: read, write, none"
+          ;;
+      esac
+      shift
+      ;;
+
+    --agent-tools-dir)
+      shift
+      [[ $# -gt 0 ]] || die "--agent-tools-dir requires a directory"
+      AGENT_TOOLS_DIR="$1"
+      shift
+      ;;
+
+    --net)
+      NET_MODE=1
+      NET_EXPLICIT=1
+      shift
+      ;;
+
+    --no-net)
+      NET_MODE=0
+      NET_EXPLICIT=1
+      shift
+      ;;
+
+    --real-ssh)
+      REAL_SSH=1
+      shift
+      ;;
+
+    --)
+      shift
+      CMD=("$@")
+      break
+      ;;
+
+    -*)
+      die "unknown option: $1"
+      ;;
+
+    *)
+      CMD=("$@")
+      break
+      ;;
+  esac
+done
+
+case "$PROFILE" in
+  external)
+    HOME_MODE="${HOME_MODE:-hidden}"
+    ;;
+  local)
+    HOME_MODE="${HOME_MODE:-read}"
+    ;;
+  locked)
+    HOME_MODE="${HOME_MODE:-hidden}"
+    if [[ "$CWD_EXPLICIT" == "0" ]]; then
+      CWD_MODE="read"
+    fi
+    ;;
+  *)
+    die "--profile must be one of: external, local, locked"
+    ;;
+esac
+
+if [[ "${#CMD[@]}" -eq 0 ]]; then
+  CMD=(bash)
+  if [[ "$AGENT_NAME_EXPLICIT" == "0" && -z "$AGENT_NAME" ]]; then
+    AGENT_NAME="default"
+  fi
+elif [[ "$AGENT_NAME_EXPLICIT" == "0" && -z "$AGENT_NAME" ]]; then
+  AGENT_NAME="$(sanitize_agent_name "${CMD[0]}")"
+fi
+
+AGENT_NAME="$(sanitize_agent_name "$AGENT_NAME")"
+
+if [[ "$AGENT_NAME" == "pi" && "$HOME_MODE" == "hidden" ]] && ! has_persist_path ".pi"; then
+  PERSIST_PATHS=(".pi" "${PERSIST_PATHS[@]}")
+fi
+
+PROJECT="$(realpath_m "$PROJECT")"
+AGENTS_HOME="$(realpath_m "$AGENTS_HOME")"
+OLD_PI_HOME="$(realpath_m "$OLD_PI_HOME")"
+AGENT_TOOLS_DIR="$(realpath_m "${AGENT_TOOLS_DIR:-$AGENTS_HOME/tools}")"
+
+AGENTS_SSH="$AGENTS_HOME/ssh"
+AGENTS_STATE_ROOT="$AGENTS_HOME/state"
+AGENT_STATE="$AGENTS_STATE_ROOT/$AGENT_NAME"
+AGENT_BIN="$AGENT_STATE/bin"
+
+if [[ ! -d "$PROJECT" ]]; then
+  die "PROJECT is not a directory: $PROJECT"
+fi
+
+if [[ "$PROJECT" == "/" ]]; then
+  die "refusing to make / writable"
+fi
+
+if [[ "$AGENTS_HOME" == "/" ]]; then
+  die "refusing to use / as AGENTS_HOME"
+fi
+
+if [[ "$AGENT_STATE" == "/" ]]; then
+  die "refusing to use / as agent state"
+fi
+
+mkdir -p \
+  "$AGENTS_HOME" \
+  "$AGENTS_SSH" \
+  "$AGENTS_STATE_ROOT" \
+  "$AGENT_STATE" \
+  "$AGENT_BIN" \
+  "$AGENT_STATE/cache" \
+  "$AGENT_STATE/config" \
+  "$AGENT_STATE/share" \
+  "$AGENT_STATE/home"
+
+if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
+  mkdir -p "$AGENT_TOOLS_DIR/bin"
+fi
+
+if [[ -d "$OLD_PI_HOME/ssh" && ! -e "$AGENTS_SSH/config" && -z "$(find "$AGENTS_SSH" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+  cp -a "$OLD_PI_HOME/ssh/." "$AGENTS_SSH/"
+fi
+
+chmod 700 "$AGENTS_SSH"
+
+touch "$AGENTS_SSH/known_hosts"
+chmod 644 "$AGENTS_SSH/known_hosts"
+
+for key in "$AGENTS_SSH"/*; do
+  [[ -e "$key" ]] || continue
+  case "$key" in
+    *.pub|*/known_hosts)
+      chmod 644 "$key"
+      ;;
+    */config)
+      chmod 600 "$key"
+      ;;
+    *)
+      chmod 600 "$key"
+      ;;
+  esac
+done
+
+if [[ ! -f "$AGENTS_SSH/config" ]]; then
+  cat > "$AGENTS_SSH/config" <<'EOF'
+Host *
+  IdentityFile ~/.ssh/agent_ed25519
+  IdentityFile ~/.ssh/pi_agent_ed25519
+  IdentitiesOnly yes
+  UserKnownHostsFile ~/.ssh/known_hosts
+  StrictHostKeyChecking yes
+EOF
+  chmod 600 "$AGENTS_SSH/config"
+fi
+
+cat > "$AGENT_BIN/ssh" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"
+EOF
+
+chmod 755 "$AGENT_BIN/ssh"
+
+NET_ARGS=()
+if [[ "$NET_MODE" == "0" ]]; then
+  NET_ARGS+=(--unshare-net)
+fi
+
+HOME_MOUNT_ARGS=()
+case "$HOME_MODE" in
+  hidden)
+    HOME_MOUNT_ARGS+=(--tmpfs "$REAL_HOME")
+    ;;
+  read)
+    # Covered by --ro-bind / /
+    ;;
+  write)
+    HOME_MOUNT_ARGS+=(--bind "$REAL_HOME" "$REAL_HOME")
+    ;;
+  *)
+    die "internal error: invalid HOME_MODE: $HOME_MODE"
+    ;;
+esac
+
+BIND_ARGS=()
+
+add_rw_bind() {
+  local src
+  src="$(realpath_m "$1")"
+
+  [[ -d "$src" ]] || die "bind source is not a directory: $src"
+
+  BIND_ARGS+=(--dir "$src")
+  BIND_ARGS+=(--bind "$src" "$src")
+}
+
+add_ro_bind() {
+  local src
+  src="$(realpath_m "$1")"
+
+  [[ -d "$src" ]] || die "ro-bind source is not a directory: $src"
+
+  BIND_ARGS+=(--dir "$src")
+  BIND_ARGS+=(--ro-bind "$src" "$src")
+}
+
+add_persist_bind() {
+  local rel="$1"
+  local dest
+  local suffix
+  local src
+
+  [[ -n "$rel" ]] || die "--persist path cannot be empty"
+  [[ "$rel" != /* ]] || die "--persist path must be relative to HOME: $rel"
+
+  dest="$(realpath_m "$REAL_HOME/$rel")"
+  case "$dest" in
+    "$REAL_HOME"/*)
+      ;;
+    *)
+      die "--persist path escapes HOME: $rel"
+      ;;
+  esac
+
+  suffix="${dest#"$REAL_HOME/"}"
+  [[ -n "$suffix" ]] || die "--persist cannot target HOME itself"
+
+  src="$AGENT_STATE/home/$suffix"
+  mkdir -p "$src"
+
+  BIND_ARGS+=(--dir "$dest")
+  BIND_ARGS+=(--bind "$src" "$dest")
+}
+
+if [[ -d "$REAL_HOME/.tools" ]]; then
+  add_ro_bind "$REAL_HOME/.tools"
+fi
+
+PROJECT_BIND_ARGS=()
+case "$CWD_MODE" in
+  write)
+    PROJECT_BIND_ARGS=(
+      --dir "$PROJECT"
+      --bind "$PROJECT" "$PROJECT"
+    )
+    ;;
+  read)
+    PROJECT_BIND_ARGS=(
+      --dir "$PROJECT"
+      --ro-bind "$PROJECT" "$PROJECT"
+    )
+    ;;
+  *)
+    die "internal error: invalid CWD_MODE: $CWD_MODE"
+    ;;
+esac
+
+for path in "${EXTRA_BINDS[@]}"; do
+  add_rw_bind "$path"
+done
+
+for path in "${EXTRA_RO_BINDS[@]}"; do
+  add_ro_bind "$path"
+done
+
+for path in "${PERSIST_PATHS[@]}"; do
+  add_persist_bind "$path"
+done
+
+SSH_BIND_ARGS=()
+if [[ "$REAL_SSH" == "1" ]]; then
+  SSH_BIND_ARGS=(
+    --dir "$REAL_HOME/.ssh"
+    --ro-bind "$REAL_HOME/.ssh" "$REAL_HOME/.ssh"
+  )
+else
+  SSH_BIND_ARGS=(
+    --dir "$REAL_HOME/.ssh"
+    --bind "$AGENTS_SSH" "$REAL_HOME/.ssh"
+  )
+fi
+
+AGENTS_BIND_ARGS=(
+  --dir "$AGENTS_HOME"
+  --dir "$AGENTS_STATE_ROOT"
+  --dir "$AGENT_STATE"
+  --bind "$AGENT_STATE" "$AGENT_STATE"
+)
+
+AGENT_TOOLS_BIND_ARGS=()
+case "$AGENT_TOOLS_MODE" in
+  read)
+    AGENT_TOOLS_BIND_ARGS=(
+      --dir "$AGENT_TOOLS_DIR"
+      --ro-bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR"
+    )
+    ;;
+  write)
+    AGENT_TOOLS_BIND_ARGS=(
+      --dir "$AGENT_TOOLS_DIR"
+      --bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR"
+    )
+    ;;
+  none)
+    ;;
+  *)
+    die "internal error: invalid AGENT_TOOLS_MODE: $AGENT_TOOLS_MODE"
+    ;;
+esac
+
+PATH_VALUE="$AGENT_BIN:$PATH"
+if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
+  PATH_VALUE="$AGENT_TOOLS_DIR/bin:$PATH_VALUE"
+fi
+
+exec bwrap \
+  --die-with-parent \
+  --unshare-ipc \
+  --unshare-uts \
+  "${NET_ARGS[@]}" \
+  \
+  --ro-bind / / \
+  \
+  "${HOME_MOUNT_ARGS[@]}" \
+  "${PROJECT_BIND_ARGS[@]}" \
+  "${AGENTS_BIND_ARGS[@]}" \
+  "${SSH_BIND_ARGS[@]}" \
+  "${AGENT_TOOLS_BIND_ARGS[@]}" \
+  "${BIND_ARGS[@]}" \
+  \
+  --setenv HOME "$REAL_HOME" \
+  --setenv PATH "$PATH_VALUE" \
+  --setenv GIT_SSH_COMMAND "ssh -F $REAL_HOME/.ssh/config" \
+  --setenv XDG_CACHE_HOME "$AGENT_STATE/cache" \
+  --setenv XDG_CONFIG_HOME "$AGENT_STATE/config" \
+  --setenv XDG_DATA_HOME "$AGENT_STATE/share" \
+  \
+  --tmpfs /tmp \
+  --tmpfs /var/tmp \
+  \
+  --dev /dev \
+  --proc /proc \
+  \
+  --chdir "$PROJECT" \
+  "${CMD[@]}"
