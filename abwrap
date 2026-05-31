@@ -576,7 +576,7 @@ load_project_config() {
       tty_red >&2
       printf 'Dangerous .abwrap binds can expose credentials or allow persistent host changes.\n' >&2
       tty_reset >&2
-      confirm_from_tty 'Type "allow dangerous binds" to continue, or Ctrl-C to abort.' 'allow dangerous binds' \
+      confirm_from_tty 'Type "allow" to continue, or Ctrl-C to abort.' 'allow' \
         || die "dangerous .abwrap binds were not accepted"
     fi
   elif [[ "$PROJECT_CONFIG_MODE" != "yes" && "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then

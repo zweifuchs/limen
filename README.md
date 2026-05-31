@@ -289,7 +289,7 @@ Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`, `~/.aws`,
 allowed, but they are marked dangerous and require a typed acknowledgement:
 
 ```text
-Type "allow dangerous binds" to continue, or Ctrl-C to abort.
+Type "allow" to continue, or Ctrl-C to abort.
 ```
 
 Useful project-config options:
