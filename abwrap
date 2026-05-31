@@ -132,6 +132,10 @@ Options:
       Accept dangerous .abwrap binds without an interactive prompt.
       This also accepts non-dangerous .abwrap binds.
 
+  --dry-run
+      Print the final bwrap command and exit without running it.
+      Useful for auditing profiles, presets, .abwrap, and bind order.
+
   -h, --help
       Show this help text.
 
@@ -225,6 +229,9 @@ Examples:
 
   $PROGRAM --yes-project-config -- codex
       Load non-dangerous project-local .abwrap binds non-interactively.
+
+  $PROGRAM --dry-run -- codex
+      Print the bwrap command that would be executed.
 
   $PROGRAM
       Start bash in the current project using ~/.agents/state/default.
@@ -385,6 +392,81 @@ confirm_from_tty() {
     }
     exec {tty_fd}>&-
   fi
+}
+
+print_shell_command() {
+  local arg
+  local first=1
+
+  for arg in "$@"; do
+    if [[ "$first" == "1" ]]; then
+      first=0
+    else
+      printf ' '
+    fi
+    printf '%q' "$arg"
+  done
+  printf '\n'
+}
+
+prepare_state() {
+  mkdir -p \
+    "$AGENTS_HOME" \
+    "$AGENTS_SSH" \
+    "$AGENTS_STATE_ROOT" \
+    "$AGENT_STATE" \
+    "$AGENT_BIN" \
+    "$AGENT_STATE/cache" \
+    "$AGENT_STATE/config" \
+    "$AGENT_STATE/share" \
+    "$AGENT_STATE/home"
+
+  if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
+    mkdir -p "$AGENT_TOOLS_DIR/bin"
+  fi
+
+  if [[ -d "$OLD_PI_HOME/ssh" && ! -e "$AGENTS_SSH/config" && -z "$(find "$AGENTS_SSH" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    cp -a "$OLD_PI_HOME/ssh/." "$AGENTS_SSH/"
+  fi
+
+  chmod 700 "$AGENTS_SSH"
+
+  touch "$AGENTS_SSH/known_hosts"
+  chmod 644 "$AGENTS_SSH/known_hosts"
+
+  for key in "$AGENTS_SSH"/*; do
+    [[ -e "$key" ]] || continue
+    case "$key" in
+      *.pub|*/known_hosts)
+        chmod 644 "$key"
+        ;;
+      */config)
+        chmod 600 "$key"
+        ;;
+      *)
+        chmod 600 "$key"
+        ;;
+    esac
+  done
+
+  if [[ ! -f "$AGENTS_SSH/config" ]]; then
+    cat > "$AGENTS_SSH/config" <<'EOF'
+Host *
+  IdentityFile ~/.ssh/agent_ed25519
+  IdentityFile ~/.ssh/pi_agent_ed25519
+  IdentitiesOnly yes
+  UserKnownHostsFile ~/.ssh/known_hosts
+  StrictHostKeyChecking yes
+EOF
+    chmod 600 "$AGENTS_SSH/config"
+  fi
+
+  cat > "$AGENT_BIN/ssh" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"
+EOF
+
+  chmod 755 "$AGENT_BIN/ssh"
 }
 
 print_project_config_binds() {
@@ -612,7 +694,7 @@ expand_presets() {
 
 is_wrapper_option() {
   case "$1" in
-    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--persist|--home|--agent-tools|--agent-tools-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-h|--help)
+    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--persist|--home|--agent-tools|--agent-tools-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -653,6 +735,7 @@ PROJECT_CONFIG_RO_BINDS=()
 PROJECT_CONFIG_RW_BINDS=()
 PROJECT_CONFIG_RO_DANGEROUS=()
 PROJECT_CONFIG_RW_DANGEROUS=()
+DRY_RUN=0
 
 expand_presets "$@"
 if [[ "${PRESET_EXPANDED:-0}" == "1" ]]; then
@@ -834,6 +917,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
 
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+
     --)
       shift
       CMD=("$@")
@@ -912,64 +1000,6 @@ fi
 
 load_project_config
 
-mkdir -p \
-  "$AGENTS_HOME" \
-  "$AGENTS_SSH" \
-  "$AGENTS_STATE_ROOT" \
-  "$AGENT_STATE" \
-  "$AGENT_BIN" \
-  "$AGENT_STATE/cache" \
-  "$AGENT_STATE/config" \
-  "$AGENT_STATE/share" \
-  "$AGENT_STATE/home"
-
-if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
-  mkdir -p "$AGENT_TOOLS_DIR/bin"
-fi
-
-if [[ -d "$OLD_PI_HOME/ssh" && ! -e "$AGENTS_SSH/config" && -z "$(find "$AGENTS_SSH" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-  cp -a "$OLD_PI_HOME/ssh/." "$AGENTS_SSH/"
-fi
-
-chmod 700 "$AGENTS_SSH"
-
-touch "$AGENTS_SSH/known_hosts"
-chmod 644 "$AGENTS_SSH/known_hosts"
-
-for key in "$AGENTS_SSH"/*; do
-  [[ -e "$key" ]] || continue
-  case "$key" in
-    *.pub|*/known_hosts)
-      chmod 644 "$key"
-      ;;
-    */config)
-      chmod 600 "$key"
-      ;;
-    *)
-      chmod 600 "$key"
-      ;;
-  esac
-done
-
-if [[ ! -f "$AGENTS_SSH/config" ]]; then
-  cat > "$AGENTS_SSH/config" <<'EOF'
-Host *
-  IdentityFile ~/.ssh/agent_ed25519
-  IdentityFile ~/.ssh/pi_agent_ed25519
-  IdentitiesOnly yes
-  UserKnownHostsFile ~/.ssh/known_hosts
-  StrictHostKeyChecking yes
-EOF
-  chmod 600 "$AGENTS_SSH/config"
-fi
-
-cat > "$AGENT_BIN/ssh" <<'EOF'
-#!/usr/bin/env bash
-exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"
-EOF
-
-chmod 755 "$AGENT_BIN/ssh"
-
 NET_ARGS=()
 if [[ "$NET_MODE" == "0" ]]; then
   NET_ARGS+=(--unshare-net)
@@ -1035,7 +1065,9 @@ add_persist_bind() {
   [[ -n "$suffix" ]] || die "--persist cannot target HOME itself"
 
   src="$AGENT_STATE/home/$suffix"
-  mkdir -p "$src"
+  if [[ "$DRY_RUN" != "1" ]]; then
+    mkdir -p "$src"
+  fi
 
   BIND_ARGS+=(--dir "$dest")
   BIND_ARGS+=(--bind "$src" "$dest")
@@ -1122,33 +1154,43 @@ if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
   PATH_VALUE="$AGENT_TOOLS_DIR/bin:$PATH_VALUE"
 fi
 
-exec bwrap \
-  --die-with-parent \
-  --unshare-ipc \
-  --unshare-uts \
-  "${NET_ARGS[@]}" \
-  \
-  --ro-bind / / \
-  \
-  "${HOME_MOUNT_ARGS[@]}" \
-  "${PROJECT_BIND_ARGS[@]}" \
-  "${AGENTS_BIND_ARGS[@]}" \
-  "${SSH_BIND_ARGS[@]}" \
-  "${AGENT_TOOLS_BIND_ARGS[@]}" \
-  "${BIND_ARGS[@]}" \
-  \
-  --setenv HOME "$REAL_HOME" \
-  --setenv PATH "$PATH_VALUE" \
-  --setenv GIT_SSH_COMMAND "ssh -F $REAL_HOME/.ssh/config" \
-  --setenv XDG_CACHE_HOME "$AGENT_STATE/cache" \
-  --setenv XDG_CONFIG_HOME "$AGENT_STATE/config" \
-  --setenv XDG_DATA_HOME "$AGENT_STATE/share" \
-  \
-  --tmpfs /tmp \
-  --tmpfs /var/tmp \
-  \
-  --dev /dev \
-  --proc /proc \
-  \
-  --chdir "$PROJECT" \
+BWRAP_CMD=(
+  bwrap
+  --die-with-parent
+  --unshare-ipc
+  --unshare-uts
+  "${NET_ARGS[@]}"
+
+  --ro-bind / /
+
+  "${HOME_MOUNT_ARGS[@]}"
+  "${PROJECT_BIND_ARGS[@]}"
+  "${AGENTS_BIND_ARGS[@]}"
+  "${SSH_BIND_ARGS[@]}"
+  "${AGENT_TOOLS_BIND_ARGS[@]}"
+  "${BIND_ARGS[@]}"
+
+  --setenv HOME "$REAL_HOME"
+  --setenv PATH "$PATH_VALUE"
+  --setenv GIT_SSH_COMMAND "ssh -F $REAL_HOME/.ssh/config"
+  --setenv XDG_CACHE_HOME "$AGENT_STATE/cache"
+  --setenv XDG_CONFIG_HOME "$AGENT_STATE/config"
+  --setenv XDG_DATA_HOME "$AGENT_STATE/share"
+
+  --tmpfs /tmp
+  --tmpfs /var/tmp
+
+  --dev /dev
+  --proc /proc
+
+  --chdir "$PROJECT"
   "${CMD[@]}"
+)
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  print_shell_command "${BWRAP_CMD[@]}"
+  exit 0
+fi
+
+prepare_state
+exec "${BWRAP_CMD[@]}"

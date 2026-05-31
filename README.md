@@ -92,6 +92,21 @@ Common preset runs:
 ./abwrap -p pi -- bash
 ```
 
+## Dry Run
+
+Use `--dry-run` to print the final `bwrap` command without starting the
+sandbox:
+
+```sh
+./abwrap --dry-run -- codex
+./abwrap -p pi --dry-run
+./abwrap --yes-project-config --dry-run -- codex
+```
+
+This is useful for checking profiles, presets, `.abwrap` binds, environment
+variables, and mount order. Dry runs still validate referenced directories, but
+do not create or update agent state.
+
 ## Default Shape
 
 By default:
