@@ -117,6 +117,7 @@ By default:
 - the real home directory is hidden behind an empty tmpfs
 - network is enabled
 - `~/.ssh` inside the sandbox is backed by shared agent SSH at `~/.agents/ssh`
+- `--ssh-dir DIR` can select a different agent SSH directory for `~/.ssh`
 - `~/.tools` is mounted read-only when present
 - `~/.agents/tools` is mounted read-only
 - `~/.agents/tools/bin` is added to `PATH`
@@ -142,7 +143,7 @@ Inside the sandbox:
 
 ```text
 HOME=/home/alf
-~/.ssh -> ~/.agents/ssh
+~/.ssh -> ~/.agents/ssh, or the selected --ssh-dir
 XDG_CACHE_HOME=~/.agents/state/<agent>/cache
 XDG_CONFIG_HOME=~/.agents/state/<agent>/config
 XDG_DATA_HOME=~/.agents/state/<agent>/share
@@ -253,7 +254,8 @@ commands like `-b ~/{wiki,coach}` work as expected.
 ## Project Config
 
 If the project directory contains a `.abwrap` file, `abwrap` loads additional
-read-only and read-write binds from it before starting the sandbox.
+read-only and read-write binds, plus an optional project SSH directory, before
+starting the sandbox.
 
 The file format is one bind per line:
 
@@ -263,17 +265,21 @@ ro ~/wiki
 ro ~/notes
 rw ./generated
 rw ~/tmp
+ssh-dir ~/.agents/ssh/my-project
 ```
 
 Blank lines are ignored, and `#` starts a comment. Paths beginning with `~/`
 are resolved under the real home directory. Relative paths are resolved from
 the project directory, even when `abwrap -C DIR` is run from another location.
 
-Before applying the binds, `abwrap` prints the resolved paths and asks for
+Before applying the settings, `abwrap` prints the resolved paths and asks for
 confirmation:
 
 ```text
 .abwrap found in /home/alf/project
+
+SSH directory:
+  /home/alf/.agents/ssh/my-project
 
 Read-only binds:
   /home/alf/wiki
@@ -300,9 +306,13 @@ Useful project-config options:
 ./abwrap --allow-dangerous-project-config -- codex
 ```
 
-`--yes-project-config` accepts non-dangerous `.abwrap` binds without prompting.
-`--allow-dangerous-project-config` accepts all `.abwrap` binds without
-prompting.
+`ssh-dir` entries under `~/.agents/ssh` are treated as non-dangerous. SSH
+directories elsewhere, including `~/.ssh`, are dangerous because they can expose
+host credentials.
+
+`--yes-project-config` accepts non-dangerous `.abwrap` settings without
+prompting. `--allow-dangerous-project-config` accepts all `.abwrap` settings
+without prompting.
 
 ## Persistent Home Paths
 
@@ -342,11 +352,24 @@ inside:  ~/.ssh
 outside: ~/.agents/ssh
 ```
 
+Use `--ssh-dir` to select a separate agent SSH directory:
+
+```sh
+./abwrap --ssh-dir ~/.agents/ssh/work -- codex
+```
+
+That mounts the selected directory as `~/.ssh` inside the sandbox. Each SSH
+directory can carry its own `config`, keys, and `known_hosts`.
+
 On first use, if `~/.agents/ssh` is empty and `~/.pi/ssh` exists, `abwrap`
 copies the existing agent SSH material from `~/.pi/ssh` into `~/.agents/ssh`.
 
 If `~/.agents/ssh/config` does not exist, `abwrap` creates one with entries
 for `agent_ed25519` and `pi_agent_ed25519` keys.
+
+Custom `--ssh-dir` directories are created when needed and get the same default
+config if they do not already have one. The old `~/.pi/ssh` migration only
+applies to the default `~/.agents/ssh` directory.
 
 Use real host SSH only when intentional:
 
