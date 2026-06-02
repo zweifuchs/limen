@@ -60,6 +60,17 @@ Options:
         read     Project/CWD is read-only.
                  Writable exceptions can be added with -b.
 
+  --workspace
+      Mount the project/CWD at /workspace inside the sandbox.
+      Equivalent to --cwd-alias /workspace.
+
+  --cwd-alias PATH
+      Mount the project/CWD at PATH inside the sandbox and start there.
+      PATH must be an existing absolute host directory and cannot be /.
+      This hides the host project path from normal sandbox path lookups,
+      but does not hide paths stored in project files, logs, git metadata,
+      tool output, or dry-run output.
+
   -b, --bind DIR...
       Bind one or more extra directories read-write.
       May be repeated.
@@ -224,6 +235,12 @@ Examples:
 
   $PROGRAM --cwd read -b ./plan -- pi
       Current project read-only, but ./plan writable.
+
+  $PROGRAM --workspace -- codex
+      Start Codex in the current project, visible as /workspace inside the sandbox.
+
+  $PROGRAM --cwd-alias /src -- codex
+      Start Codex in the current project, visible as /src inside the sandbox.
 
   $PROGRAM --profile locked -- some-command
       Hidden HOME with project/CWD read-only and writable tmpfs scratch.
@@ -731,7 +748,7 @@ expand_presets() {
 
 is_wrapper_option() {
   case "$1" in
-    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--persist|--home|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|--dry-run|-h|--help)
+    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -761,6 +778,7 @@ AGENT_NAME_EXPLICIT=0
 HOME_MODE=""
 CWD_MODE="write"
 CWD_EXPLICIT=0
+CWD_ALIAS=""
 NET_MODE="${NET:-1}"
 NET_EXPLICIT=0
 REAL_SSH=0
@@ -831,6 +849,18 @@ while [[ $# -gt 0 ]]; do
           die "--cwd must be one of: read, write"
           ;;
       esac
+      shift
+      ;;
+
+    --workspace)
+      CWD_ALIAS="/workspace"
+      shift
+      ;;
+
+    --cwd-alias)
+      shift
+      [[ $# -gt 0 ]] || die "--cwd-alias requires an absolute path"
+      CWD_ALIAS="$1"
       shift
       ;;
 
@@ -1039,6 +1069,18 @@ if [[ "$PROJECT" == "/" ]]; then
   die "refusing to make / writable"
 fi
 
+if [[ -n "$CWD_ALIAS" ]]; then
+  [[ "$CWD_ALIAS" == /* ]] || die "--cwd-alias must be an absolute path: $CWD_ALIAS"
+  CWD_ALIAS="$(realpath_m "$CWD_ALIAS")"
+  [[ "$CWD_ALIAS" != "/" ]] || die "--cwd-alias cannot be /"
+  case "$CWD_ALIAS" in
+    "$REAL_HOME"|"$REAL_HOME"/*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|/tmp|/tmp/*|/var/tmp|/var/tmp/*)
+      die "--cwd-alias cannot be under HOME, /dev, /proc, /sys, /tmp, or /var/tmp: $CWD_ALIAS"
+      ;;
+  esac
+  [[ -d "$CWD_ALIAS" ]] || die "--cwd-alias destination must exist as a host directory: $CWD_ALIAS"
+fi
+
 if [[ "$AGENTS_HOME" == "/" ]]; then
   die "refusing to use / as AGENTS_HOME"
 fi
@@ -1136,17 +1178,18 @@ if [[ -d "$REAL_HOME/.tools" ]]; then
 fi
 
 PROJECT_BIND_ARGS=()
+CWD_MOUNT_PATH="${CWD_ALIAS:-$PROJECT}"
 case "$CWD_MODE" in
   write)
     PROJECT_BIND_ARGS=(
-      --dir "$PROJECT"
-      --bind "$PROJECT" "$PROJECT"
+      --dir "$CWD_MOUNT_PATH"
+      --bind "$PROJECT" "$CWD_MOUNT_PATH"
     )
     ;;
   read)
     PROJECT_BIND_ARGS=(
-      --dir "$PROJECT"
-      --ro-bind "$PROJECT" "$PROJECT"
+      --dir "$CWD_MOUNT_PATH"
+      --ro-bind "$PROJECT" "$CWD_MOUNT_PATH"
     )
     ;;
   *)
@@ -1165,6 +1208,14 @@ done
 for path in "${PERSIST_PATHS[@]}"; do
   add_persist_bind "$path"
 done
+
+BWRAP_ENV_ARGS=()
+if [[ -n "$CWD_ALIAS" ]]; then
+  BWRAP_ENV_ARGS+=(
+    --setenv PWD "$CWD_MOUNT_PATH"
+    --setenv PROJECT "$CWD_MOUNT_PATH"
+  )
+fi
 
 SSH_BIND_ARGS=()
 if [[ "$REAL_SSH" == "1" ]]; then
@@ -1229,6 +1280,7 @@ BWRAP_CMD=(
   "${BIND_ARGS[@]}"
 
   --setenv HOME "$REAL_HOME"
+  "${BWRAP_ENV_ARGS[@]}"
   --setenv PATH "$PATH_VALUE"
   --setenv GIT_SSH_COMMAND "ssh -F $REAL_HOME/.ssh/config"
   --setenv XDG_CACHE_HOME "$AGENT_STATE/cache"
@@ -1241,7 +1293,7 @@ BWRAP_CMD=(
   --dev /dev
   --proc /proc
 
-  --chdir "$PROJECT"
+  --chdir "$CWD_MOUNT_PATH"
   "${CMD[@]}"
 )
 

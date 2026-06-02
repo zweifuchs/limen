@@ -105,7 +105,9 @@ sandbox:
 
 This is useful for checking profiles, presets, `.abwrap` binds, environment
 variables, and mount order. Dry runs still validate referenced directories, but
-do not create or update agent state.
+do not create or update agent state. With `--workspace` or `--cwd-alias`, dry
+runs still show the real host source path because they print the actual
+host-side `bwrap` command.
 
 ## Default Shape
 
@@ -250,6 +252,22 @@ Add read-only directories:
 
 Brace expansion is done by the shell before `abwrap` receives the arguments, so
 commands like `-b ~/{wiki,coach}` work as expected.
+
+Hide the host project path from normal sandbox path lookups:
+
+```sh
+./abwrap --workspace -- codex
+./abwrap --cwd-alias /src -- codex
+```
+
+`--workspace` mounts the project at `/workspace` inside the sandbox.
+`--cwd-alias PATH` mounts it at a custom absolute path. The alias path must
+already exist as a host directory. The wrapper starts the command there and
+sets `PWD` and `PROJECT` to the sandbox-visible path.
+
+This is path minimization, not project anonymization. The agent can still read
+project contents, git remotes, package metadata, logs, generated files, and any
+absolute paths already stored in files or emitted by tools.
 
 ## Project Config
 
@@ -454,6 +472,12 @@ Hermes using a local model:
 
 ```sh
 ./abwrap --profile local -b ~/{wiki,coach} --persist .config/hermes-agent -- hermes-agent
+```
+
+External Codex with the project visible as `/workspace`:
+
+```sh
+./abwrap --workspace -- codex
 ```
 
 Network-disabled run:
