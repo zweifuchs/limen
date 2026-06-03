@@ -244,9 +244,6 @@ Presets live in:
 ~/.config/limen/presets/NAME
 ```
 
-For compatibility, presets in `~/.agents/presets/NAME` are still found when no
-new preset with the same name exists.
-
 Use one argument per line. A line containing only `---` separates wrapper
 arguments from the default command.
 
@@ -321,11 +318,9 @@ PROJECT             project directory if --project is not supplied
 LIMEN_CONFIG_HOME  config directory, default ${XDG_CONFIG_HOME:-~/.config}/limen
 LIMEN_STATE_HOME   state directory, default ${XDG_STATE_HOME:-~/.local/state}/limen
 LIMEN_DATA_HOME    shared data directory, default ${XDG_DATA_HOME:-~/.local/share}/limen
-AGENTS_HOME         legacy top-level layout override
 AGENT_NAME          state bucket name if --agent is not supplied
 AGENT_PROFILE       profile if --profile is not supplied
 NET                 NET=0 disables network unless --net is passed
-PI_HOME             fallback source for first-run SSH migration, default ~/.pi
 ```
 
 ## Safety Notes

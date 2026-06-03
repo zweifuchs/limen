@@ -83,6 +83,16 @@ custom_cmd="$(
 assert_contains "$custom_cmd" "$custom_state/bash -> $custom_state/bash" "custom state home"
 assert_contains "$custom_cmd" "$custom_data/ssh -> $home/.ssh" "custom data home"
 
+agents_home_cmd="$(
+  HOME="$home" \
+  XDG_CONFIG_HOME="$xdg_config" \
+  XDG_STATE_HOME="$xdg_state" \
+  XDG_DATA_HOME="$xdg_data" \
+  AGENTS_HOME="$tmp/legacy-agents-home" \
+  "$LIMEN" --no-project-config -n -C "$project" -- bash
+)"
+assert_contains "$agents_home_cmd" "$xdg_state/limen/bash -> $xdg_state/limen/bash" "AGENTS_HOME ignored"
+
 no_net_cmd="$(run_dry --no-net -- bash)"
 assert_contains "$no_net_cmd" "network: disabled" "no-net unshares network"
 
@@ -115,8 +125,10 @@ cat > "$home/.agents/presets/legacy" <<'PRESET'
 ---
 bash
 PRESET
-legacy_preset_cmd="$(run_limen --dry-run -C "$project" -p legacy)"
-assert_contains "$legacy_preset_cmd" "bash" "legacy preset fallback"
+if run_limen --dry-run -C "$project" -p legacy >/dev/null 2>&1; then
+  fail "legacy preset fallback disabled"
+fi
+ok "legacy preset fallback disabled"
 
 generated="$project/generated"
 mkdir -p "$generated"
@@ -131,8 +143,10 @@ mkdir -p "$legacy_ssh"
 cat > "$project/.limen" <<'PROJECT_CONFIG'
 ssh-dir ~/.agents/ssh/project
 PROJECT_CONFIG
-legacy_ssh_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
-assert_contains "$legacy_ssh_config_cmd" "writable agent keys: $legacy_ssh -> $home/.ssh" "legacy project ssh-dir"
+if run_limen --yes-project-config --dry-run -C "$project" -- bash >/dev/null 2>&1; then
+  fail "legacy project ssh-dir dangerous"
+fi
+ok "legacy project ssh-dir dangerous"
 
 mkdir -p "$home/.agents/skills"
 cat > "$project/.limen" <<'PROJECT_CONFIG'

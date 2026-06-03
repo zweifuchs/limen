@@ -170,10 +170,6 @@ Environment:
       limen shared data directory.
       Default: \${XDG_DATA_HOME:-~/.local/share}/limen
 
-  AGENTS_HOME
-      Legacy top-level directory override. When set, defaults use the old
-      AGENTS_HOME layout unless the LIMEN_* variables are also set.
-
   AGENT_NAME
       State bucket name if --agent is not supplied.
 
@@ -185,10 +181,6 @@ Environment:
       Network toggle if --net / --no-net are not supplied.
       NET=0 disables network.
       Any other value enables network.
-
-  PI_HOME
-      Backward-compatibility fallback for first-run SSH migration only.
-      Default: ~/.pi
 
 Layouts outside sandbox:
   ~/.config/limen/presets/
@@ -572,14 +564,6 @@ prepare_state() {
     mkdir -p "$AGENT_TOOLS_DIR/bin"
   fi
 
-  if [[ "$SSH_DIR" == "$DEFAULT_SSH_DIR" && ! -e "$SSH_DIR/config" && -z "$(find "$SSH_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-    if [[ "$LEGACY_AGENTS_HOME" != "$LIMEN_DATA_HOME" && -d "$LEGACY_AGENTS_HOME/ssh" ]]; then
-      cp -a "$LEGACY_AGENTS_HOME/ssh/." "$SSH_DIR/"
-    elif [[ -d "$OLD_PI_HOME/ssh" ]]; then
-      cp -a "$OLD_PI_HOME/ssh/." "$SSH_DIR/"
-    fi
-  fi
-
   chmod 700 "$SSH_DIR"
 
   touch "$SSH_DIR/known_hosts"
@@ -720,7 +704,7 @@ load_project_config() {
 
     dangerous=0
     if [[ "$mode" == "ssh-dir" ]]; then
-      if ! path_is_or_under "$resolved" "$DEFAULT_SSH_DIR" && ! path_is_or_under "$resolved" "$LEGACY_AGENTS_HOME/ssh"; then
+      if ! path_is_or_under "$resolved" "$DEFAULT_SSH_DIR"; then
         dangerous=1
         has_dangerous=1
       fi
@@ -772,13 +756,8 @@ load_project_config() {
 load_preset() {
   local name="$1"
   local file="$PRESET_DIR/$name"
-  local legacy_file="$LEGACY_PRESET_DIR/$name"
   local in_command=0
   local line
-
-  if [[ ! -f "$file" && -f "$legacy_file" ]]; then
-    file="$legacy_file"
-  fi
 
   [[ -f "$file" ]] || die "preset not found: $file"
 
@@ -890,22 +869,14 @@ is_wrapper_option() {
 }
 
 PROJECT="${PROJECT:-$PWD}"
-OLD_PI_HOME="${PI_HOME:-$HOME/.pi}"
 
 REAL_HOME="$(realpath_m "$HOME")"
 
-if [[ -n "${AGENTS_HOME:-}" ]]; then
-  LIMEN_CONFIG_HOME="${LIMEN_CONFIG_HOME:-$AGENTS_HOME}"
-  LIMEN_STATE_HOME="${LIMEN_STATE_HOME:-$AGENTS_HOME/state}"
-  LIMEN_DATA_HOME="${LIMEN_DATA_HOME:-$AGENTS_HOME}"
-else
-  LIMEN_CONFIG_HOME="${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}"
-  LIMEN_STATE_HOME="${LIMEN_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/limen}"
-  LIMEN_DATA_HOME="${LIMEN_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/limen}"
-fi
-LEGACY_AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
+LIMEN_CONFIG_HOME="${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}"
+LIMEN_STATE_HOME="${LIMEN_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/limen}"
+LIMEN_DATA_HOME="${LIMEN_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/limen}"
+LEGACY_AGENTS_HOME="$HOME/.agents"
 PRESET_DIR="$LIMEN_CONFIG_HOME/presets"
-LEGACY_PRESET_DIR="$LEGACY_AGENTS_HOME/presets"
 
 EXTRA_BINDS=()
 EXTRA_RO_BINDS=()
@@ -1197,8 +1168,6 @@ LIMEN_STATE_HOME="$(realpath_m "$LIMEN_STATE_HOME")"
 LIMEN_DATA_HOME="$(realpath_m "$LIMEN_DATA_HOME")"
 LEGACY_AGENTS_HOME="$(realpath_m "$LEGACY_AGENTS_HOME")"
 PRESET_DIR="$(realpath_m "$PRESET_DIR")"
-LEGACY_PRESET_DIR="$(realpath_m "$LEGACY_PRESET_DIR")"
-OLD_PI_HOME="$(realpath_m "$OLD_PI_HOME")"
 AGENT_TOOLS_DIR="$(realpath_m "${AGENT_TOOLS_DIR:-$LIMEN_DATA_HOME/tools}")"
 DEFAULT_SSH_DIR="$(realpath_m "$LIMEN_DATA_HOME/ssh")"
 SSH_DIR="$(realpath_m "${SSH_DIR:-$DEFAULT_SSH_DIR}")"
