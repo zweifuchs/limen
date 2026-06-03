@@ -15,9 +15,9 @@ Default behavior:
   - Current project/CWD is writable.
   - Real HOME path remains HOME: $HOME
   - Default profile is external: real HOME is hidden behind an empty tmpfs.
-  - Per-harness state is stored under ~/.local/state/abwrap/<agent>.
-  - ~/.ssh is the shared agent SSH directory from ~/.local/share/abwrap/ssh.
-  - ~/.local/share/abwrap/tools is mounted read-only and its bin dir is on PATH.
+  - Per-harness state is stored under ~/.local/state/limen/<agent>.
+  - ~/.ssh is the shared agent SSH directory from ~/.local/share/limen/ssh.
+  - ~/.local/share/limen/tools is mounted read-only and its bin dir is on PATH.
   - ~/.tools is mounted read-only when present, so Node/nodenv shims work.
   - Network is enabled by default.
 
@@ -38,7 +38,7 @@ Options:
 
   -p, --preset NAME
       Load wrapper arguments and an optional default command from:
-        ~/.config/abwrap/presets/NAME
+        ~/.config/limen/presets/NAME
 
       Presets are defaults. Wrapper options after -p/--preset are still
       parsed normally and are added after the preset's wrapper options.
@@ -49,7 +49,7 @@ Options:
         $PROGRAM -p hermes -b ~/tmp ~/wiki -- hermes --some-flag
 
   --agent NAME
-      State bucket name under ~/.local/state/abwrap.
+      State bucket name under ~/.local/state/limen.
       Default: basename of the command, or "default" when no command is given.
 
   --cwd MODE
@@ -93,7 +93,7 @@ Options:
         ~/.config/hermes-agent
 
       Backed by:
-        ~/.local/state/abwrap/<agent>/home/.config/hermes-agent
+        ~/.local/state/limen/<agent>/home/.config/hermes-agent
 
   --home MODE
       Overrides profile HOME behavior.
@@ -101,7 +101,7 @@ Options:
       Modes:
         hidden   Hide real HOME with an empty tmpfs overlay.
                  HOME still points to the normal path, e.g. /home/user.
-                 Only explicit binds such as abwrap state, ~/.ssh, ~/.tools,
+                 Only explicit binds such as limen state, ~/.ssh, ~/.tools,
                  project, --persist, and -b paths appear.
 
         read     Real HOME is visible read-only.
@@ -111,7 +111,7 @@ Options:
                  Deliberate full-home write access.
 
   --agent-tools MODE
-      Controls ~/.local/share/abwrap/tools.
+      Controls ~/.local/share/limen/tools.
 
       Modes:
         read     Mount read-only and add its bin directory to PATH. Default.
@@ -120,11 +120,11 @@ Options:
 
   --agent-tools-dir DIR
       Override shared agent tools directory.
-      Default: ~/.local/share/abwrap/tools
+      Default: ~/.local/share/limen/tools
 
   --ssh-dir DIR
       Override shared agent SSH directory mounted as ~/.ssh.
-      Default: ~/.local/share/abwrap/ssh
+      Default: ~/.local/share/limen/ssh
 
   --net
       Enable network access.
@@ -138,18 +138,18 @@ Options:
       intentionally need access to the host's SSH keys and known_hosts.
 
   --no-project-config
-      Do not load .abwrap from the project directory.
+      Do not load .limen from the project directory.
 
   --yes-project-config
-      Accept non-dangerous .abwrap binds without an interactive prompt.
+      Accept non-dangerous .limen binds without an interactive prompt.
 
   --allow-dangerous-project-config
-      Accept dangerous .abwrap binds without an interactive prompt.
-      This also accepts non-dangerous .abwrap binds.
+      Accept dangerous .limen binds without an interactive prompt.
+      This also accepts non-dangerous .limen binds.
 
   -n, --dry-run
       Print a readable sandbox plan and exit without running it.
-      Useful for auditing profiles, presets, .abwrap, and bind order.
+      Useful for auditing profiles, presets, .limen, and bind order.
 
   -h, --help
       Show this help text.
@@ -158,21 +158,21 @@ Environment:
   PROJECT
       Project directory if --project is not supplied.
 
-  ABWRAP_CONFIG_HOME
-      abwrap configuration directory.
-      Default: \${XDG_CONFIG_HOME:-~/.config}/abwrap
+  LIMEN_CONFIG_HOME
+      limen configuration directory.
+      Default: \${XDG_CONFIG_HOME:-~/.config}/limen
 
-  ABWRAP_STATE_HOME
-      abwrap state directory.
-      Default: \${XDG_STATE_HOME:-~/.local/state}/abwrap
+  LIMEN_STATE_HOME
+      limen state directory.
+      Default: \${XDG_STATE_HOME:-~/.local/state}/limen
 
-  ABWRAP_DATA_HOME
-      abwrap shared data directory.
-      Default: \${XDG_DATA_HOME:-~/.local/share}/abwrap
+  LIMEN_DATA_HOME
+      limen shared data directory.
+      Default: \${XDG_DATA_HOME:-~/.local/share}/limen
 
   AGENTS_HOME
       Legacy top-level directory override. When set, defaults use the old
-      AGENTS_HOME layout unless the ABWRAP_*_HOME variables are also set.
+      AGENTS_HOME layout unless the LIMEN_* variables are also set.
 
   AGENT_NAME
       State bucket name if --agent is not supplied.
@@ -191,17 +191,17 @@ Environment:
       Default: ~/.pi
 
 Layouts outside sandbox:
-  ~/.config/abwrap/presets/
-  ~/.local/share/abwrap/ssh/
-  ~/.local/share/abwrap/tools/
-  ~/.local/state/abwrap/<agent>/{cache,config,share,home,bin}
+  ~/.config/limen/presets/
+  ~/.local/share/limen/ssh/
+  ~/.local/share/limen/tools/
+  ~/.local/state/limen/<agent>/{cache,config,share,home,bin}
 
 Layouts inside sandbox:
   ~/.ssh
-  ~/.local/share/abwrap/tools
-  XDG_CACHE_HOME=~/.local/state/abwrap/<agent>/cache
-  XDG_CONFIG_HOME=~/.local/state/abwrap/<agent>/config
-  XDG_DATA_HOME=~/.local/state/abwrap/<agent>/share
+  ~/.local/share/limen/tools
+  XDG_CACHE_HOME=~/.local/state/limen/<agent>/cache
+  XDG_CONFIG_HOME=~/.local/state/limen/<agent>/config
+  XDG_DATA_HOME=~/.local/state/limen/<agent>/share
 
 Examples:
   $PROGRAM -- codex
@@ -243,7 +243,7 @@ Examples:
   $PROGRAM --agent-tools none -- codex
       Start Codex without the shared agent tools mount.
 
-  $PROGRAM --ssh-dir ~/.local/share/abwrap/ssh/work -- codex
+  $PROGRAM --ssh-dir ~/.local/share/limen/ssh/work -- codex
       Start Codex with a separate agent SSH directory.
 
   $PROGRAM --cwd read -b ./plan -- pi
@@ -265,13 +265,13 @@ Examples:
       Use the real ~/.ssh read-only for this run.
 
   $PROGRAM --yes-project-config -- codex
-      Load non-dangerous project-local .abwrap binds non-interactively.
+      Load non-dangerous project-local .limen binds non-interactively.
 
   $PROGRAM -n -- codex
       Print the sandbox plan that would be executed.
 
   $PROGRAM
-      Start bash in the current project using ~/.local/state/abwrap/default.
+      Start bash in the current project using ~/.local/state/limen/default.
 EOF
 }
 
@@ -373,9 +373,9 @@ is_dangerous_project_bind() {
     "$REAL_HOME/.aws"
     "$REAL_HOME/.config/gh"
     "$REAL_HOME/.kube"
-    "$ABWRAP_CONFIG_HOME"
-    "$ABWRAP_STATE_HOME"
-    "$ABWRAP_DATA_HOME"
+    "$LIMEN_CONFIG_HOME"
+    "$LIMEN_STATE_HOME"
+    "$LIMEN_DATA_HOME"
     "$LEGACY_AGENTS_HOME"
   )
 
@@ -505,7 +505,7 @@ print_dry_run() {
     network_status="disabled"
   fi
 
-  printf 'abwrap dry run\n'
+  printf 'limen dry run\n'
   printf '\n'
 
   printf 'Command:\n  '
@@ -534,7 +534,7 @@ print_dry_run() {
 
   print_bind_entries "Writable host paths" rw \
     "${PROJECT_BIND_ARGS[@]}" \
-    "${ABWRAP_STATE_BIND_ARGS[@]}" \
+    "${LIMEN_STATE_BIND_ARGS[@]}" \
     "${SSH_BIND_ARGS[@]}" \
     "${AGENT_TOOLS_BIND_ARGS[@]}" \
     "${BIND_ARGS[@]}"
@@ -554,9 +554,9 @@ print_dry_run() {
 
 prepare_state() {
   mkdir -p \
-    "$ABWRAP_DATA_HOME" \
+    "$LIMEN_DATA_HOME" \
     "$SSH_DIR" \
-    "$ABWRAP_STATE_HOME" \
+    "$LIMEN_STATE_HOME" \
     "$AGENT_STATE" \
     "$AGENT_BIN" \
     "$AGENT_STATE/cache" \
@@ -569,7 +569,7 @@ prepare_state() {
   fi
 
   if [[ "$SSH_DIR" == "$DEFAULT_SSH_DIR" && ! -e "$SSH_DIR/config" && -z "$(find "$SSH_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-    if [[ "$LEGACY_AGENTS_HOME" != "$ABWRAP_DATA_HOME" && -d "$LEGACY_AGENTS_HOME/ssh" ]]; then
+    if [[ "$LEGACY_AGENTS_HOME" != "$LIMEN_DATA_HOME" && -d "$LEGACY_AGENTS_HOME/ssh" ]]; then
       cp -a "$LEGACY_AGENTS_HOME/ssh/." "$SSH_DIR/"
     elif [[ -d "$OLD_PI_HOME/ssh" ]]; then
       cp -a "$OLD_PI_HOME/ssh/." "$SSH_DIR/"
@@ -619,7 +619,7 @@ EOF
 print_project_config_binds() {
   local i
 
-  printf '.abwrap found in %s\n\n' "$PROJECT_CONFIG_DIR" >&2
+  printf '.limen found in %s\n\n' "$PROJECT_CONFIG_DIR" >&2
 
   if [[ -n "$PROJECT_CONFIG_SSH_DIR" ]]; then
     printf 'SSH directory:\n' >&2
@@ -665,7 +665,7 @@ print_project_config_binds() {
 }
 
 load_project_config() {
-  local file="$PROJECT/.abwrap"
+  local file="$PROJECT/.limen"
   local file_mode
   local mode
   local rest
@@ -677,9 +677,9 @@ load_project_config() {
 
   [[ "$PROJECT_CONFIG_MODE" != "off" ]] || return 0
   [[ -e "$file" ]] || return 0
-  [[ -f "$file" && ! -L "$file" ]] || die ".abwrap must be a regular file: $file"
+  [[ -f "$file" && ! -L "$file" ]] || die ".limen must be a regular file: $file"
   file_mode="$(stat -c '%a' "$file")"
-  (( (8#$file_mode & 022) == 0 )) || die ".abwrap must not be group/world-writable: $file"
+  (( (8#$file_mode & 022) == 0 )) || die ".limen must not be group/world-writable: $file"
 
   PROJECT_CONFIG_DIR="$PROJECT"
   PROJECT_CONFIG_RO_BINDS=()
@@ -697,21 +697,21 @@ load_project_config() {
     mode="${line%%[[:space:]]*}"
     rest="${line#"$mode"}"
     path="$(trim_line "$rest")"
-    [[ -n "$path" ]] || die ".abwrap entry requires a path: $line"
+    [[ -n "$path" ]] || die ".limen entry requires a path: $line"
 
     case "$mode" in
       ro|rw|ssh-dir)
         ;;
       *)
-        die ".abwrap only supports 'ro PATH', 'rw PATH', and 'ssh-dir PATH': $line"
+        die ".limen only supports 'ro PATH', 'rw PATH', and 'ssh-dir PATH': $line"
         ;;
     esac
 
     resolved="$(realpath_m "$(expand_project_config_path "$path")")"
     if [[ "$mode" == "ssh-dir" ]]; then
-      [[ "$resolved" != "/" ]] || die ".abwrap ssh-dir cannot be /"
+      [[ "$resolved" != "/" ]] || die ".limen ssh-dir cannot be /"
     else
-      [[ -d "$resolved" ]] || die ".abwrap bind source is not a directory: $resolved"
+      [[ -d "$resolved" ]] || die ".limen bind source is not a directory: $resolved"
     fi
 
     dangerous=0
@@ -748,14 +748,14 @@ load_project_config() {
   if [[ "$has_dangerous" == "1" ]]; then
     if [[ "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
       tty_red >&2
-      printf 'Dangerous .abwrap binds can expose credentials or allow persistent host changes.\n' >&2
+      printf 'Dangerous .limen binds can expose credentials or allow persistent host changes.\n' >&2
       tty_reset >&2
       confirm_from_tty 'Type "allow" to continue, or Ctrl-C to abort.' 'allow' \
-        || die "dangerous .abwrap binds were not accepted"
+        || die "dangerous .limen binds were not accepted"
     fi
   elif [[ "$PROJECT_CONFIG_MODE" != "yes" && "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
     confirm_from_tty 'Press Enter to continue, or Ctrl-C to abort.' \
-      || die ".abwrap binds were not accepted"
+      || die ".limen binds were not accepted"
   fi
 
   EXTRA_RO_BINDS+=("${PROJECT_CONFIG_RO_BINDS[@]}")
@@ -891,16 +891,16 @@ OLD_PI_HOME="${PI_HOME:-$HOME/.pi}"
 REAL_HOME="$(realpath_m "$HOME")"
 
 if [[ -n "${AGENTS_HOME:-}" ]]; then
-  ABWRAP_CONFIG_HOME="${ABWRAP_CONFIG_HOME:-$AGENTS_HOME}"
-  ABWRAP_STATE_HOME="${ABWRAP_STATE_HOME:-$AGENTS_HOME/state}"
-  ABWRAP_DATA_HOME="${ABWRAP_DATA_HOME:-$AGENTS_HOME}"
+  LIMEN_CONFIG_HOME="${LIMEN_CONFIG_HOME:-$AGENTS_HOME}"
+  LIMEN_STATE_HOME="${LIMEN_STATE_HOME:-$AGENTS_HOME/state}"
+  LIMEN_DATA_HOME="${LIMEN_DATA_HOME:-$AGENTS_HOME}"
 else
-  ABWRAP_CONFIG_HOME="${ABWRAP_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/abwrap}"
-  ABWRAP_STATE_HOME="${ABWRAP_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/abwrap}"
-  ABWRAP_DATA_HOME="${ABWRAP_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/abwrap}"
+  LIMEN_CONFIG_HOME="${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}"
+  LIMEN_STATE_HOME="${LIMEN_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/limen}"
+  LIMEN_DATA_HOME="${LIMEN_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/limen}"
 fi
 LEGACY_AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
-PRESET_DIR="$ABWRAP_CONFIG_HOME/presets"
+PRESET_DIR="$LIMEN_CONFIG_HOME/presets"
 LEGACY_PRESET_DIR="$LEGACY_AGENTS_HOME/presets"
 
 EXTRA_BINDS=()
@@ -1188,18 +1188,18 @@ if [[ "$AGENT_NAME" == "pi" && "$HOME_MODE" == "hidden" ]] && ! has_persist_path
 fi
 
 PROJECT="$(realpath_m "$PROJECT")"
-ABWRAP_CONFIG_HOME="$(realpath_m "$ABWRAP_CONFIG_HOME")"
-ABWRAP_STATE_HOME="$(realpath_m "$ABWRAP_STATE_HOME")"
-ABWRAP_DATA_HOME="$(realpath_m "$ABWRAP_DATA_HOME")"
+LIMEN_CONFIG_HOME="$(realpath_m "$LIMEN_CONFIG_HOME")"
+LIMEN_STATE_HOME="$(realpath_m "$LIMEN_STATE_HOME")"
+LIMEN_DATA_HOME="$(realpath_m "$LIMEN_DATA_HOME")"
 LEGACY_AGENTS_HOME="$(realpath_m "$LEGACY_AGENTS_HOME")"
 PRESET_DIR="$(realpath_m "$PRESET_DIR")"
 LEGACY_PRESET_DIR="$(realpath_m "$LEGACY_PRESET_DIR")"
 OLD_PI_HOME="$(realpath_m "$OLD_PI_HOME")"
-AGENT_TOOLS_DIR="$(realpath_m "${AGENT_TOOLS_DIR:-$ABWRAP_DATA_HOME/tools}")"
-DEFAULT_SSH_DIR="$(realpath_m "$ABWRAP_DATA_HOME/ssh")"
+AGENT_TOOLS_DIR="$(realpath_m "${AGENT_TOOLS_DIR:-$LIMEN_DATA_HOME/tools}")"
+DEFAULT_SSH_DIR="$(realpath_m "$LIMEN_DATA_HOME/ssh")"
 SSH_DIR="$(realpath_m "${SSH_DIR:-$DEFAULT_SSH_DIR}")"
 
-AGENT_STATE="$ABWRAP_STATE_HOME/$AGENT_NAME"
+AGENT_STATE="$LIMEN_STATE_HOME/$AGENT_NAME"
 AGENT_BIN="$AGENT_STATE/bin"
 
 if [[ ! -d "$PROJECT" ]]; then
@@ -1222,16 +1222,16 @@ if [[ -n "$CWD_ALIAS" ]]; then
   [[ -d "$CWD_ALIAS" ]] || die "--cwd-alias destination must exist as a host directory: $CWD_ALIAS"
 fi
 
-if [[ "$ABWRAP_CONFIG_HOME" == "/" ]]; then
-  die "refusing to use / as ABWRAP_CONFIG_HOME"
+if [[ "$LIMEN_CONFIG_HOME" == "/" ]]; then
+  die "refusing to use / as LIMEN_CONFIG_HOME"
 fi
 
-if [[ "$ABWRAP_STATE_HOME" == "/" ]]; then
-  die "refusing to use / as ABWRAP_STATE_HOME"
+if [[ "$LIMEN_STATE_HOME" == "/" ]]; then
+  die "refusing to use / as LIMEN_STATE_HOME"
 fi
 
-if [[ "$ABWRAP_DATA_HOME" == "/" ]]; then
-  die "refusing to use / as ABWRAP_DATA_HOME"
+if [[ "$LIMEN_DATA_HOME" == "/" ]]; then
+  die "refusing to use / as LIMEN_DATA_HOME"
 fi
 
 if [[ "$AGENT_STATE" == "/" ]]; then
@@ -1379,8 +1379,8 @@ else
   )
 fi
 
-ABWRAP_STATE_BIND_ARGS=(
-  --dir "$ABWRAP_STATE_HOME"
+LIMEN_STATE_BIND_ARGS=(
+  --dir "$LIMEN_STATE_HOME"
   --dir "$AGENT_STATE"
   --bind "$AGENT_STATE" "$AGENT_STATE"
 )
@@ -1422,7 +1422,7 @@ BWRAP_CMD=(
 
   "${HOME_MOUNT_ARGS[@]}"
   "${PROJECT_BIND_ARGS[@]}"
-  "${ABWRAP_STATE_BIND_ARGS[@]}"
+  "${LIMEN_STATE_BIND_ARGS[@]}"
   "${SSH_BIND_ARGS[@]}"
   "${AGENT_TOOLS_BIND_ARGS[@]}"
   "${BIND_ARGS[@]}"

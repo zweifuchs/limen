@@ -1,6 +1,6 @@
-# Example project-local abwrap config.
+# Example project-local limen config.
 #
-# Copy this to .abwrap and adjust paths for your machine. The real .abwrap file
+# Copy this to .limen and adjust paths for your machine. The real .limen file
 # is ignored because it can contain personal directories or SSH choices.
 
 # Read-only host directories to expose inside the sandbox.
@@ -12,4 +12,4 @@
 # rw ~/tmp
 
 # Optional project-specific agent SSH directory.
-# ssh-dir ~/.local/share/abwrap/ssh/my-project
+# ssh-dir ~/.local/share/limen/ssh/my-project

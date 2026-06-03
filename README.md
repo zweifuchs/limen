@@ -1,19 +1,19 @@
-# abwrap
+# limen
 
-`abwrap` runs coding agents and other command-line harnesses inside a
+`limen` runs coding agents and other command-line harnesses inside a
 [Bubblewrap](https://github.com/containers/bubblewrap) sandbox.
 
 It is aimed at tools that should work in a project directory without getting
 ambient access to your real home directory, host SSH keys, package-manager
 state, and personal files.
 
-By default, `abwrap`:
+By default, `limen`:
 
 - mounts the host filesystem read-only
 - makes the current project writable
 - hides the real home directory behind an empty tmpfs
-- gives the sandbox a separate agent SSH directory at `~/.local/share/abwrap/ssh`
-- stores per-command state under `~/.local/state/abwrap/<agent>`
+- gives the sandbox a separate agent SSH directory at `~/.local/share/limen/ssh`
+- stores per-command state under `~/.local/state/limen/<agent>`
 - keeps network access enabled unless `--no-net` is used
 
 ## Install
@@ -32,16 +32,16 @@ Debian or Ubuntu:
 sudo apt install bubblewrap
 ```
 
-Then put `abwrap` somewhere on your `PATH`:
+Then put `limen` somewhere on your `PATH`:
 
 ```sh
-install -m 755 abwrap ~/.local/bin/abwrap
+install -m 755 limen ~/.local/bin/limen
 ```
 
 Check that it runs:
 
 ```sh
-abwrap --help
+limen --help
 ```
 
 ## Quick Start
@@ -49,57 +49,57 @@ abwrap --help
 Run an agent in the current project:
 
 ```sh
-abwrap -- codex
+limen -- codex
 ```
 
 Run a shell in the sandbox:
 
 ```sh
-abwrap
+limen
 ```
 
 Give the sandbox one extra writable directory:
 
 ```sh
-abwrap -b ~/tmp -- codex
+limen -b ~/tmp -- codex
 ```
 
 Give it one extra read-only directory:
 
 ```sh
-abwrap -r ~/notes -- codex
+limen -r ~/notes -- codex
 ```
 
 Make the project read-only:
 
 ```sh
-abwrap --cwd read -- codex
+limen --cwd read -- codex
 ```
 
 Disable network access:
 
 ```sh
-abwrap --no-net -- codex
+limen --no-net -- codex
 ```
 
-Print the `bwrap` command without starting the sandbox:
+Print the sandbox access plan without starting it:
 
 ```sh
-abwrap -n -- codex
+limen -n -- codex
 ```
 
-Dry-run output includes real host paths and the inherited `PATH`, so treat it
-as diagnostic output rather than anonymized output.
+Dry-run output includes real host paths, so treat it as diagnostic output
+rather than anonymized output.
 
 ## Profiles
 
-`abwrap` has three trust profiles.
+`limen` has three trust profiles.
 
 `external` is the default. It hides the real home directory and only exposes
 explicit project, state, SSH, tool, and bind paths:
 
 ```sh
-abwrap --profile external -- codex
+limen --profile external -- codex
 ```
 
 `local` exposes the real home directory read-only. This is useful for local
@@ -107,15 +107,15 @@ model tools that benefit from broad read access. Writes still require explicit
 writable binds:
 
 ```sh
-abwrap --profile local -b ~/wiki ~/tmp -- my-local-agent
+limen --profile local -b ~/wiki ~/tmp -- my-local-agent
 ```
 
 `locked` hides the real home directory and makes the project read-only unless
 you override it:
 
 ```sh
-abwrap --profile locked -- some-command
-abwrap --profile locked --cwd write -- some-command
+limen --profile locked -- some-command
+limen --profile locked --cwd write -- some-command
 ```
 
 ## Home And State
@@ -126,15 +126,15 @@ the real home contents are hidden by default.
 Persistent agent state is stored outside the sandbox:
 
 ```text
-~/.config/abwrap/
+~/.config/limen/
   presets/
 
-~/.local/share/abwrap/
+~/.local/share/limen/
   ssh/
   tools/
     bin/
 
-~/.local/state/abwrap/
+~/.local/state/limen/
   <agent>/
     bin/
     cache/
@@ -146,39 +146,39 @@ Persistent agent state is stored outside the sandbox:
 The agent name defaults to the command name:
 
 ```sh
-abwrap -- codex
-# state: ~/.local/state/abwrap/codex
+limen -- codex
+# state: ~/.local/state/limen/codex
 
-abwrap -- hermes-agent
-# state: ~/.local/state/abwrap/hermes-agent
+limen -- hermes-agent
+# state: ~/.local/state/limen/hermes-agent
 ```
 
 Set it explicitly when needed:
 
 ```sh
-abwrap --agent review-bot -- some-command
+limen --agent review-bot -- some-command
 ```
 
 Some tools write to home dotdirs instead of XDG paths. Persist only those
 specific paths with `--persist`:
 
 ```sh
-abwrap --persist .codex -- codex
-abwrap --persist .config/hermes-agent -- hermes-agent
+limen --persist .codex -- codex
+limen --persist .config/hermes-agent -- hermes-agent
 ```
 
 That maps a sandbox path like `~/.config/hermes-agent` to:
 
 ```text
-~/.local/state/abwrap/hermes-agent/home/.config/hermes-agent
+~/.local/state/limen/hermes-agent/home/.config/hermes-agent
 ```
 
 Use `--home read` or `--home write` only when you intentionally want broader
 home access:
 
 ```sh
-abwrap --home read -- some-command
-abwrap --home write -- some-command
+limen --home read -- some-command
+limen --home write -- some-command
 ```
 
 ## SSH
@@ -188,60 +188,60 @@ By default, the sandbox does not mount your real `~/.ssh`.
 Instead, `~/.ssh` inside the sandbox is backed by:
 
 ```text
-~/.local/share/abwrap/ssh
+~/.local/share/limen/ssh
 ```
 
 Use a separate SSH directory for a project or account:
 
 ```sh
-abwrap --ssh-dir ~/.local/share/abwrap/ssh/work -- codex
+limen --ssh-dir ~/.local/share/limen/ssh/work -- codex
 ```
 
 Use your real host SSH directory only when that is deliberate:
 
 ```sh
-abwrap --real-ssh -- codex
+limen --real-ssh -- codex
 ```
 
 That mounts the real `~/.ssh` read-only.
 
 ## Project Config
 
-A project can define local `abwrap` binds in `.abwrap`:
+A project can define local `limen` binds in `.limen`:
 
 ```text
 ro ~/wiki
 rw ./generated
 rw ~/tmp
-ssh-dir ~/.local/share/abwrap/ssh/my-project
+ssh-dir ~/.local/share/limen/ssh/my-project
 ```
 
 Relative paths are resolved from the project directory. Paths starting with
 `~/` are resolved from the real home directory.
 
-Before applying `.abwrap`, the wrapper prints the resolved paths and asks for
+Before applying `.limen`, the wrapper prints the resolved paths and asks for
 confirmation. Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`,
-`~/.aws`, `~/.config/gh`, `~/.kube`, abwrap config/state/data directories,
+`~/.aws`, `~/.config/gh`, `~/.kube`, limen config/state/data directories,
 legacy `~/.agents`, `/etc`, and `/usr/local/bin` are marked dangerous and
 require typing `allow`.
 
 Useful flags:
 
 ```sh
-abwrap --no-project-config -- codex
-abwrap --yes-project-config -- codex
-abwrap --allow-dangerous-project-config -- codex
+limen --no-project-config -- codex
+limen --yes-project-config -- codex
+limen --allow-dangerous-project-config -- codex
 ```
 
-This repository includes [.abwrap.example](.abwrap.example). The real
-`.abwrap` file is ignored because it can contain local paths and SSH choices.
+This repository includes [.limen.example](.limen.example). The real
+`.limen` file is ignored because it can contain local paths and SSH choices.
 
 ## Presets
 
 Presets live in:
 
 ```text
-~/.config/abwrap/presets/NAME
+~/.config/limen/presets/NAME
 ```
 
 For compatibility, presets in `~/.agents/presets/NAME` are still found when no
@@ -262,19 +262,19 @@ codex
 Run it with:
 
 ```sh
-abwrap -p codex
+limen -p codex
 ```
 
 Arguments after the preset are added normally:
 
 ```sh
-abwrap -p codex -b ~/tmp
+limen -p codex -b ~/tmp
 ```
 
 A command after `--` overrides the preset command:
 
 ```sh
-abwrap -p codex -- bash
+limen -p codex -- bash
 ```
 
 ## Workspace Alias
@@ -282,13 +282,13 @@ abwrap -p codex -- bash
 Use `--workspace` to mount the project at `/workspace` inside the sandbox:
 
 ```sh
-abwrap --workspace -- codex
+limen --workspace -- codex
 ```
 
 Use `--cwd-alias` for another absolute path:
 
 ```sh
-abwrap --cwd-alias /src -- codex
+limen --cwd-alias /src -- codex
 ```
 
 This reduces path exposure during normal command execution. It does not remove
@@ -297,30 +297,30 @@ files, or dry-run output.
 
 ## Shared Tools
 
-If present, `~/.local/share/abwrap/tools` is mounted read-only and
-`~/.local/share/abwrap/tools/bin` is added to `PATH`.
+If present, `~/.local/share/limen/tools` is mounted read-only and
+`~/.local/share/limen/tools/bin` is added to `PATH`.
 
 Allow a sandbox to modify shared tools:
 
 ```sh
-abwrap --agent-tools write -- codex
+limen --agent-tools write -- codex
 ```
 
 Disable shared tools:
 
 ```sh
-abwrap --agent-tools none -- codex
+limen --agent-tools none -- codex
 ```
 
 ## Environment
 
-`abwrap` reads these environment variables:
+`limen` reads these environment variables:
 
 ```text
 PROJECT             project directory if --project is not supplied
-ABWRAP_CONFIG_HOME  config directory, default ${XDG_CONFIG_HOME:-~/.config}/abwrap
-ABWRAP_STATE_HOME   state directory, default ${XDG_STATE_HOME:-~/.local/state}/abwrap
-ABWRAP_DATA_HOME    shared data directory, default ${XDG_DATA_HOME:-~/.local/share}/abwrap
+LIMEN_CONFIG_HOME  config directory, default ${XDG_CONFIG_HOME:-~/.config}/limen
+LIMEN_STATE_HOME   state directory, default ${XDG_STATE_HOME:-~/.local/state}/limen
+LIMEN_DATA_HOME    shared data directory, default ${XDG_DATA_HOME:-~/.local/share}/limen
 AGENTS_HOME         legacy top-level layout override
 AGENT_NAME          state bucket name if --agent is not supplied
 AGENT_PROFILE       profile if --profile is not supplied
@@ -341,7 +341,7 @@ full writable access to your real home directory.
 For the complete option reference:
 
 ```sh
-abwrap --help
+limen --help
 ```
 
 ## Development

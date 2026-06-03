@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ABWRAP="$ROOT/abwrap"
+LIMEN="$ROOT/limen"
 
 tmp="$(mktemp -d)"
 cleanup() {
@@ -42,33 +42,46 @@ assert_contains() {
   ok "$name"
 }
 
-run_abwrap() {
-  HOME="$home" XDG_CONFIG_HOME="$xdg_config" XDG_STATE_HOME="$xdg_state" XDG_DATA_HOME="$xdg_data" "$ABWRAP" "$@"
+run_limen() {
+  HOME="$home" XDG_CONFIG_HOME="$xdg_config" XDG_STATE_HOME="$xdg_state" XDG_DATA_HOME="$xdg_data" "$LIMEN" "$@"
 }
 
 run_dry() {
-  run_abwrap --no-project-config -n -C "$project" "$@"
+  run_limen --no-project-config -n -C "$project" "$@"
 }
 
-bash -n "$ABWRAP"
+bash -n "$LIMEN"
 ok "bash syntax"
 
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck "$ABWRAP"
+  shellcheck "$LIMEN"
   ok "shellcheck"
 else
   ok "shellcheck skipped"
 fi
 
-help="$(run_abwrap --help)"
+help="$(run_limen --help)"
 assert_contains "$help" "Sandbox agent work with bubblewrap." "help renders"
 assert_contains "$help" "/home/user" "help uses generic home example"
 
 default_cmd="$(run_dry -- bash -lc true)"
 assert_contains "$default_cmd" "home: hidden behind tmpfs at $home" "default hides home"
 assert_contains "$default_cmd" "$project -> $project" "default project writable"
-assert_contains "$default_cmd" "$xdg_state/abwrap/bash -> $xdg_state/abwrap/bash" "default command state"
+assert_contains "$default_cmd" "$xdg_state/limen/bash -> $xdg_state/limen/bash" "default command state"
 assert_contains "$default_cmd" "bash -lc true" "default command preserved"
+
+custom_state="$tmp/custom-state"
+custom_data="$tmp/custom-data"
+custom_config="$tmp/custom-config"
+custom_cmd="$(
+  HOME="$home" \
+  LIMEN_CONFIG_HOME="$custom_config" \
+  LIMEN_STATE_HOME="$custom_state" \
+  LIMEN_DATA_HOME="$custom_data" \
+  "$LIMEN" --no-project-config -n -C "$project" -- bash
+)"
+assert_contains "$custom_cmd" "$custom_state/bash -> $custom_state/bash" "custom state home"
+assert_contains "$custom_cmd" "$custom_data/ssh -> $home/.ssh" "custom data home"
 
 no_net_cmd="$(run_dry --no-net -- bash)"
 assert_contains "$no_net_cmd" "network: disabled" "no-net unshares network"
@@ -84,17 +97,17 @@ assert_contains "$bind_cmd" "$rw_dir -> $rw_dir" "writable bind"
 assert_contains "$bind_cmd" "$ro_dir -> $ro_dir" "read-only bind"
 
 persist_cmd="$(run_dry --persist .codex -- codex)"
-assert_contains "$persist_cmd" "$xdg_state/abwrap/codex/home/.codex -> $home/.codex" "persist path"
+assert_contains "$persist_cmd" "$xdg_state/limen/codex/home/.codex -> $home/.codex" "persist path"
 
-mkdir -p "$xdg_config/abwrap/presets"
-cat > "$xdg_config/abwrap/presets/codex" <<'PRESET'
+mkdir -p "$xdg_config/limen/presets"
+cat > "$xdg_config/limen/presets/codex" <<'PRESET'
 --persist
 .codex
 ---
 codex
 PRESET
-preset_cmd="$(run_abwrap --dry-run -C "$project" -p codex)"
-assert_contains "$preset_cmd" "$xdg_state/abwrap/codex/home/.codex -> $home/.codex" "preset args"
+preset_cmd="$(run_limen --dry-run -C "$project" -p codex)"
+assert_contains "$preset_cmd" "$xdg_state/limen/codex/home/.codex -> $home/.codex" "preset args"
 assert_contains "$preset_cmd" "codex" "preset command"
 
 mkdir -p "$home/.agents/presets"
@@ -102,23 +115,23 @@ cat > "$home/.agents/presets/legacy" <<'PRESET'
 ---
 bash
 PRESET
-legacy_preset_cmd="$(run_abwrap --dry-run -C "$project" -p legacy)"
+legacy_preset_cmd="$(run_limen --dry-run -C "$project" -p legacy)"
 assert_contains "$legacy_preset_cmd" "bash" "legacy preset fallback"
 
 generated="$project/generated"
 mkdir -p "$generated"
-cat > "$project/.abwrap" <<'PROJECT_CONFIG'
+cat > "$project/.limen" <<'PROJECT_CONFIG'
 rw ./generated
 PROJECT_CONFIG
-project_config_cmd="$(run_abwrap --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
+project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
 assert_contains "$project_config_cmd" "$generated -> $generated" "project config bind"
 
 legacy_ssh="$home/.agents/ssh/project"
 mkdir -p "$legacy_ssh"
-cat > "$project/.abwrap" <<'PROJECT_CONFIG'
+cat > "$project/.limen" <<'PROJECT_CONFIG'
 ssh-dir ~/.agents/ssh/project
 PROJECT_CONFIG
-legacy_ssh_config_cmd="$(run_abwrap --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
+legacy_ssh_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
 assert_contains "$legacy_ssh_config_cmd" "writable agent keys: $legacy_ssh -> $home/.ssh" "legacy project ssh-dir"
 
 printf 'all tests passed\n'
