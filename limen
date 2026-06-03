@@ -364,6 +364,7 @@ is_dangerous_project_bind() {
   local exact_sensitive_paths=(
     "/"
     "$REAL_HOME"
+    "$LEGACY_AGENTS_HOME"
   )
   local subtree_sensitive_paths=(
     "/etc"
@@ -376,7 +377,10 @@ is_dangerous_project_bind() {
     "$LIMEN_CONFIG_HOME"
     "$LIMEN_STATE_HOME"
     "$LIMEN_DATA_HOME"
-    "$LEGACY_AGENTS_HOME"
+    "$LEGACY_AGENTS_HOME/presets"
+    "$LEGACY_AGENTS_HOME/ssh"
+    "$LEGACY_AGENTS_HOME/state"
+    "$LEGACY_AGENTS_HOME/tools"
   )
 
   for sensitive in "${exact_sensitive_paths[@]}"; do

@@ -134,4 +134,11 @@ PROJECT_CONFIG
 legacy_ssh_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
 assert_contains "$legacy_ssh_config_cmd" "writable agent keys: $legacy_ssh -> $home/.ssh" "legacy project ssh-dir"
 
+mkdir -p "$home/.agents/skills"
+cat > "$project/.limen" <<'PROJECT_CONFIG'
+ro ~/.agents/skills
+PROJECT_CONFIG
+skills_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
+assert_contains "$skills_config_cmd" "$home/.agents/skills -> $home/.agents/skills" "agents skills not limen legacy"
+
 printf 'all tests passed\n'

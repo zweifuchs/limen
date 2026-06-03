@@ -222,8 +222,8 @@ Relative paths are resolved from the project directory. Paths starting with
 Before applying `.limen`, the wrapper prints the resolved paths and asks for
 confirmation. Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`,
 `~/.aws`, `~/.config/gh`, `~/.kube`, limen config/state/data directories,
-legacy `~/.agents`, `/etc`, and `/usr/local/bin` are marked dangerous and
-require typing `allow`.
+legacy Limen directories under `~/.agents`, `/etc`, and `/usr/local/bin` are
+marked dangerous and require typing `allow`.
 
 Useful flags:
 
