@@ -1,512 +1,360 @@
 # abwrap
 
-`abwrap` runs agent harnesses inside a Bubblewrap sandbox.
+`abwrap` runs coding agents and other command-line harnesses inside a
+[Bubblewrap](https://github.com/containers/bubblewrap) sandbox.
 
-The default is aimed at external-model agents: keep the real home directory
-hidden, expose only explicit work directories, use shared agent-only SSH keys,
-and keep per-harness state under one uncluttered directory.
+It is aimed at tools that should work in a project directory without getting
+ambient access to your real home directory, host SSH keys, package-manager
+state, and personal files.
 
-Run:
+By default, `abwrap`:
+
+- mounts the host filesystem read-only
+- makes the current project writable
+- hides the real home directory behind an empty tmpfs
+- gives the sandbox a separate agent SSH directory at `~/.local/share/abwrap/ssh`
+- stores per-command state under `~/.local/state/abwrap/<agent>`
+- keeps network access enabled unless `--no-net` is used
+
+## Install
+
+Install Bubblewrap first.
+
+Fedora:
 
 ```sh
-./abwrap --help
+sudo dnf install bubblewrap
 ```
 
-for the complete option reference.
+Debian or Ubuntu:
+
+```sh
+sudo apt install bubblewrap
+```
+
+Then put `abwrap` somewhere on your `PATH`:
+
+```sh
+install -m 755 abwrap ~/.local/bin/abwrap
+```
+
+Check that it runs:
+
+```sh
+abwrap --help
+```
+
+## Quick Start
+
+Run an agent in the current project:
+
+```sh
+abwrap -- codex
+```
+
+Run a shell in the sandbox:
+
+```sh
+abwrap
+```
+
+Give the sandbox one extra writable directory:
+
+```sh
+abwrap -b ~/tmp -- codex
+```
+
+Give it one extra read-only directory:
+
+```sh
+abwrap -r ~/notes -- codex
+```
+
+Make the project read-only:
+
+```sh
+abwrap --cwd read -- codex
+```
+
+Disable network access:
+
+```sh
+abwrap --no-net -- codex
+```
+
+Print the `bwrap` command without starting the sandbox:
+
+```sh
+abwrap -n -- codex
+```
+
+Dry-run output includes real host paths and the inherited `PATH`, so treat it
+as diagnostic output rather than anonymized output.
+
+## Profiles
+
+`abwrap` has three trust profiles.
+
+`external` is the default. It hides the real home directory and only exposes
+explicit project, state, SSH, tool, and bind paths:
+
+```sh
+abwrap --profile external -- codex
+```
+
+`local` exposes the real home directory read-only. This is useful for local
+model tools that benefit from broad read access. Writes still require explicit
+writable binds:
+
+```sh
+abwrap --profile local -b ~/wiki ~/tmp -- my-local-agent
+```
+
+`locked` hides the real home directory and makes the project read-only unless
+you override it:
+
+```sh
+abwrap --profile locked -- some-command
+abwrap --profile locked --cwd write -- some-command
+```
+
+## Home And State
+
+Inside the sandbox, `HOME` still has the normal path, such as `/home/user`, but
+the real home contents are hidden by default.
+
+Persistent agent state is stored outside the sandbox:
+
+```text
+~/.config/abwrap/
+  presets/
+
+~/.local/share/abwrap/
+  ssh/
+  tools/
+    bin/
+
+~/.local/state/abwrap/
+  <agent>/
+    bin/
+    cache/
+    config/
+    share/
+    home/
+```
+
+The agent name defaults to the command name:
+
+```sh
+abwrap -- codex
+# state: ~/.local/state/abwrap/codex
+
+abwrap -- hermes-agent
+# state: ~/.local/state/abwrap/hermes-agent
+```
+
+Set it explicitly when needed:
+
+```sh
+abwrap --agent review-bot -- some-command
+```
+
+Some tools write to home dotdirs instead of XDG paths. Persist only those
+specific paths with `--persist`:
+
+```sh
+abwrap --persist .codex -- codex
+abwrap --persist .config/hermes-agent -- hermes-agent
+```
+
+That maps a sandbox path like `~/.config/hermes-agent` to:
+
+```text
+~/.local/state/abwrap/hermes-agent/home/.config/hermes-agent
+```
+
+Use `--home read` or `--home write` only when you intentionally want broader
+home access:
+
+```sh
+abwrap --home read -- some-command
+abwrap --home write -- some-command
+```
+
+## SSH
+
+By default, the sandbox does not mount your real `~/.ssh`.
+
+Instead, `~/.ssh` inside the sandbox is backed by:
+
+```text
+~/.local/share/abwrap/ssh
+```
+
+Use a separate SSH directory for a project or account:
+
+```sh
+abwrap --ssh-dir ~/.local/share/abwrap/ssh/work -- codex
+```
+
+Use your real host SSH directory only when that is deliberate:
+
+```sh
+abwrap --real-ssh -- codex
+```
+
+That mounts the real `~/.ssh` read-only.
+
+## Project Config
+
+A project can define local `abwrap` binds in `.abwrap`:
+
+```text
+ro ~/wiki
+rw ./generated
+rw ~/tmp
+ssh-dir ~/.local/share/abwrap/ssh/my-project
+```
+
+Relative paths are resolved from the project directory. Paths starting with
+`~/` are resolved from the real home directory.
+
+Before applying `.abwrap`, the wrapper prints the resolved paths and asks for
+confirmation. Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`,
+`~/.aws`, `~/.config/gh`, `~/.kube`, abwrap config/state/data directories,
+legacy `~/.agents`, `/etc`, and `/usr/local/bin` are marked dangerous and
+require typing `allow`.
+
+Useful flags:
+
+```sh
+abwrap --no-project-config -- codex
+abwrap --yes-project-config -- codex
+abwrap --allow-dangerous-project-config -- codex
+```
+
+This repository includes [.abwrap.example](.abwrap.example). The real
+`.abwrap` file is ignored because it can contain local paths and SSH choices.
 
 ## Presets
 
-Use `-p NAME` or `--preset NAME` to load wrapper arguments and an optional
-default command from:
+Presets live in:
 
 ```text
-~/.agents/presets/NAME
+~/.config/abwrap/presets/NAME
 ```
 
-Preset files use one argument per line. Blank lines are ignored, lines
-beginning with `#` are comments, and inline comments after `#` are stripped.
-Shell quoting is not interpreted; one line equals one argv argument. A leading
-`~/` at the beginning of an argument is expanded to `$HOME/`.
+For compatibility, presets in `~/.agents/presets/NAME` are still found when no
+new preset with the same name exists.
 
-A line containing exactly `---` separates wrapper arguments from the default
-command. Lines before `---` are injected before user-supplied wrapper
-arguments. Lines after `---` are the preset default command. If the user passes
-a command after `--`, that command overrides the preset command.
+Use one argument per line. A line containing only `---` separates wrapper
+arguments from the default command.
 
-Example `~/.agents/presets/agy`:
+Example:
 
 ```text
-# ~/.agents/presets/agy
--r
-~/.local/bin
---persist
-.gemini
---persist
-.antigravitycli
----
-agy
-```
-
-Example `~/.agents/presets/pi`:
-
-```text
-# ~/.agents/presets/pi
---profile
-local
--b
-~/tmp
-~/wiki
-~/agents/pmanager
-~/.pi
----
-pi
-```
-
-Example `~/.agents/presets/codex`:
-
-```text
-# ~/.agents/presets/codex
 --persist
 .codex
 ---
 codex
 ```
 
-Example `~/.agents/presets/hermes`:
-
-```text
-# ~/.agents/presets/hermes
---profile
-local
---persist
-.hermes
----
-hermes
-```
-
-Common preset runs:
+Run it with:
 
 ```sh
-./abwrap -p agy
-./abwrap -p pi -b ~/extra
-./abwrap -p pi -- bash
+abwrap -p codex
 ```
 
-## Dry Run
-
-Use `--dry-run` to print the final `bwrap` command without starting the
-sandbox:
+Arguments after the preset are added normally:
 
 ```sh
-./abwrap --dry-run -- codex
-./abwrap -p pi --dry-run
-./abwrap --yes-project-config --dry-run -- codex
+abwrap -p codex -b ~/tmp
 ```
 
-This is useful for checking profiles, presets, `.abwrap` binds, environment
-variables, and mount order. Dry runs still validate referenced directories, but
-do not create or update agent state. With `--workspace` or `--cwd-alias`, dry
-runs still show the real host source path because they print the actual
-host-side `bwrap` command.
-
-## Default Shape
-
-By default:
-
-- the host filesystem is mounted read-only
-- the current project directory is writable
-- `HOME` remains the real path, for example `/home/alf`
-- the real home directory is hidden behind an empty tmpfs
-- network is enabled
-- `~/.ssh` inside the sandbox is backed by shared agent SSH at `~/.agents/ssh`
-- `--ssh-dir DIR` can select a different agent SSH directory for `~/.ssh`
-- `~/.tools` is mounted read-only when present
-- `~/.agents/tools` is mounted read-only
-- `~/.agents/tools/bin` is added to `PATH`
-- per-harness XDG state is stored under `~/.agents/state/<agent>`
-
-Outside the sandbox:
-
-```text
-~/.agents/
-  ssh/
-  tools/
-    bin/
-  state/
-    <agent>/
-      bin/
-      cache/
-      config/
-      share/
-      home/
-```
-
-Inside the sandbox:
-
-```text
-HOME=/home/alf
-~/.ssh -> ~/.agents/ssh, or the selected --ssh-dir
-XDG_CACHE_HOME=~/.agents/state/<agent>/cache
-XDG_CONFIG_HOME=~/.agents/state/<agent>/config
-XDG_DATA_HOME=~/.agents/state/<agent>/share
-PATH includes ~/.agents/state/<agent>/bin and ~/.agents/tools/bin
-GIT_SSH_COMMAND=ssh -F ~/.ssh/config
-```
-
-The agent name defaults to the first command name:
+A command after `--` overrides the preset command:
 
 ```sh
-./abwrap -- codex
-# state: ~/.agents/state/codex
-
-./abwrap -- hermes-agent
-# state: ~/.agents/state/hermes-agent
+abwrap -p codex -- bash
 ```
 
-With no command, `bash` is started and the state bucket is `default`.
+## Workspace Alias
 
-Override the agent name explicitly:
+Use `--workspace` to mount the project at `/workspace` inside the sandbox:
 
 ```sh
-./abwrap --agent my-agent -- some-command
-# state: ~/.agents/state/my-agent
+abwrap --workspace -- codex
 ```
 
-## Profiles
-
-`external` is the default:
+Use `--cwd-alias` for another absolute path:
 
 ```sh
-./abwrap --profile external -- codex
+abwrap --cwd-alias /src -- codex
 ```
 
-It hides the real home directory. Use this for remote-backed harnesses unless
-there is a specific reason to expose more.
+This reduces path exposure during normal command execution. It does not remove
+absolute paths already present in project files, logs, git metadata, generated
+files, or dry-run output.
 
-`local` exposes the real home directory read-only:
+## Shared Tools
+
+If present, `~/.local/share/abwrap/tools` is mounted read-only and
+`~/.local/share/abwrap/tools/bin` is added to `PATH`.
+
+Allow a sandbox to modify shared tools:
 
 ```sh
-./abwrap --profile local -b ~/{wiki,coach} -- pi
-./abwrap --profile local -b ~/{wiki,coach} -- hermes-agent
+abwrap --agent-tools write -- codex
 ```
 
-This is useful for local-model harnesses that benefit from broad read access.
-Writes still require explicit writable binds such as `-b`.
-
-`locked` hides the real home directory and makes the project/CWD read-only
-unless `--cwd write` is also passed. `/tmp` and `/var/tmp` remain writable
-tmpfs scratch and are discarded when the sandbox exits:
+Disable shared tools:
 
 ```sh
-./abwrap --profile locked -- some-command
-./abwrap --profile locked --cwd write -- some-command
-```
-
-Use an explicit bind for durable scratch:
-
-```sh
-./abwrap --profile locked -b ~/tmp -- some-command
-```
-
-## Home Override
-
-Use `--home MODE` to override the profile's default HOME behavior:
-
-```sh
-./abwrap --home hidden -- codex
-./abwrap --home read -- codex
-./abwrap --home write -- codex
-```
-
-Modes:
-
-- `hidden` — Hide real HOME with an empty tmpfs overlay. Only explicit binds appear.
-- `read` — Real HOME is visible read-only. Writable exceptions via `-b`.
-- `write` — Real HOME is visible writable. Deliberate full-home write access.
-
-## Work Directory Access
-
-The current project directory is writable by default:
-
-```sh
-./abwrap -- codex
-```
-
-Make it read-only:
-
-```sh
-./abwrap --cwd read -- codex
-```
-
-Add writable directories:
-
-```sh
-./abwrap -b ~/{wiki,coach} -- codex
-```
-
-Add read-only directories:
-
-```sh
-./abwrap -r ~/notes -- codex
-```
-
-Brace expansion is done by the shell before `abwrap` receives the arguments, so
-commands like `-b ~/{wiki,coach}` work as expected.
-
-Hide the host project path from normal sandbox path lookups:
-
-```sh
-./abwrap --workspace -- codex
-./abwrap --cwd-alias /src -- codex
-```
-
-`--workspace` mounts the project at `/workspace` inside the sandbox.
-`--cwd-alias PATH` mounts it at a custom absolute path. The alias path must
-already exist as a host directory. The wrapper starts the command there and
-sets `PWD` and `PROJECT` to the sandbox-visible path.
-
-This is path minimization, not project anonymization. The agent can still read
-project contents, git remotes, package metadata, logs, generated files, and any
-absolute paths already stored in files or emitted by tools.
-
-## Project Config
-
-If the project directory contains a `.abwrap` file, `abwrap` loads additional
-read-only and read-write binds, plus an optional project SSH directory, before
-starting the sandbox.
-
-The file format is one bind per line:
-
-```text
-# .abwrap
-ro ~/wiki
-ro ~/notes
-rw ./generated
-rw ~/tmp
-ssh-dir ~/.agents/ssh/my-project
-```
-
-Blank lines are ignored, and `#` starts a comment. Paths beginning with `~/`
-are resolved under the real home directory. Relative paths are resolved from
-the project directory, even when `abwrap -C DIR` is run from another location.
-
-Before applying the settings, `abwrap` prints the resolved paths and asks for
-confirmation:
-
-```text
-.abwrap found in /home/alf/project
-
-SSH directory:
-  /home/alf/.agents/ssh/my-project
-
-Read-only binds:
-  /home/alf/wiki
-
-Read-write binds:
-  /home/alf/project/generated
-
-Press Enter to continue, or Ctrl-C to abort.
-```
-
-Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`, `~/.aws`,
-`~/.config/gh`, `~/.kube`, `~/.agents`, `/etc`, and `/usr/local/bin` are still
-allowed, but they are marked dangerous and require a typed acknowledgement:
-
-```text
-Type "allow" to continue, or Ctrl-C to abort.
-```
-
-Useful project-config options:
-
-```sh
-./abwrap --no-project-config -- codex
-./abwrap --yes-project-config -- codex
-./abwrap --allow-dangerous-project-config -- codex
-```
-
-`ssh-dir` entries under `~/.agents/ssh` are treated as non-dangerous. SSH
-directories elsewhere, including `~/.ssh`, are dangerous because they can expose
-host credentials.
-
-`--yes-project-config` accepts non-dangerous `.abwrap` settings without
-prompting. `--allow-dangerous-project-config` accepts all `.abwrap` settings
-without prompting.
-
-## Persistent Home Paths
-
-Some tools write directly into home dotdirs instead of respecting XDG paths.
-Use `--persist` for those specific paths without exposing the rest of home:
-
-```sh
-./abwrap --persist .codex -- codex
-./abwrap --persist .config/hermes-agent -- hermes-agent
-```
-
-Example mapping:
-
-```text
-inside:  ~/.config/hermes-agent
-outside: ~/.agents/state/hermes-agent/home/.config/hermes-agent
-```
-
-The `pi` agent automatically persists `~/.pi` when HOME is hidden:
-
-```text
-inside:  ~/.pi
-outside: ~/.agents/state/pi/home/.pi
-```
-
-With `--profile local` or `--home read`, the real `~/.pi` is visible
-read-only instead.
-
-## Agent SSH
-
-By default, the sandbox does not expose the real `~/.ssh`.
-
-Instead:
-
-```text
-inside:  ~/.ssh
-outside: ~/.agents/ssh
-```
-
-Use `--ssh-dir` to select a separate agent SSH directory:
-
-```sh
-./abwrap --ssh-dir ~/.agents/ssh/work -- codex
-```
-
-That mounts the selected directory as `~/.ssh` inside the sandbox. Each SSH
-directory can carry its own `config`, keys, and `known_hosts`.
-
-On first use, if `~/.agents/ssh` is empty and `~/.pi/ssh` exists, `abwrap`
-copies the existing agent SSH material from `~/.pi/ssh` into `~/.agents/ssh`.
-
-If `~/.agents/ssh/config` does not exist, `abwrap` creates one with entries
-for `agent_ed25519` and `pi_agent_ed25519` keys.
-
-Custom `--ssh-dir` directories are created when needed and get the same default
-config if they do not already have one. The old `~/.pi/ssh` migration only
-applies to the default `~/.agents/ssh` directory.
-
-Use real host SSH only when intentional:
-
-```sh
-./abwrap --real-ssh -- codex
-```
-
-That mounts the real `~/.ssh` read-only.
-
-## Agent Tools
-
-Shared agent tools live at:
-
-```text
-~/.agents/tools
-~/.agents/tools/bin
-```
-
-Default mode is read-only:
-
-```sh
-./abwrap -- codex
-```
-
-Allow a harness to modify shared tools:
-
-```sh
-./abwrap --agent-tools write -- codex
-```
-
-Disable the shared tools mount:
-
-```sh
-./abwrap --agent-tools none -- codex
-```
-
-Override the tools directory:
-
-```sh
-./abwrap --agent-tools-dir ~/some/tools -- codex
-```
-
-## Common Commands
-
-Named preset for Antigravity:
-
-```sh
-./abwrap -p agy
-```
-
-Named preset for Pi with an extra writable bind:
-
-```sh
-./abwrap -p pi -b ~/extra
-```
-
-Named preset for Pi while overriding the preset command:
-
-```sh
-./abwrap -p pi -- bash
-```
-
-External Codex with only `~/tmp` writable and isolated Codex home state:
-
-```sh
-./abwrap -b ~/tmp --persist .codex -- codex --dangerously-bypass-approvals-and-sandbox
-```
-
-External Codex with the real `~/.codex` writable, matching the older pattern:
-
-```sh
-./abwrap --home hidden -b ~/{tmp,.codex} -- codex --dangerously-bypass-approvals-and-sandbox
-```
-
-Local Pi with broad read access and selected writable work areas:
-
-```sh
-./abwrap --profile local -b ~/{wiki,coach} -- pi
-```
-
-Hermes using a local model:
-
-```sh
-./abwrap --profile local -b ~/{wiki,coach} --persist .config/hermes-agent -- hermes-agent
-```
-
-External Codex with the project visible as `/workspace`:
-
-```sh
-./abwrap --workspace -- codex
-```
-
-Network-disabled run:
-
-```sh
-./abwrap --no-net -- pi
+abwrap --agent-tools none -- codex
 ```
 
 ## Environment
 
-Useful environment variables:
+`abwrap` reads these environment variables:
 
 ```text
-PROJECT        project directory if --project is not supplied
-AGENTS_HOME    top-level agent state directory, default ~/.agents
-AGENT_NAME     state bucket name if --agent is not supplied
-AGENT_PROFILE  profile if --profile is not supplied
-NET            NET=0 disables network unless --net is passed
-PI_HOME        fallback source for first-run SSH migration, default ~/.pi
+PROJECT             project directory if --project is not supplied
+ABWRAP_CONFIG_HOME  config directory, default ${XDG_CONFIG_HOME:-~/.config}/abwrap
+ABWRAP_STATE_HOME   state directory, default ${XDG_STATE_HOME:-~/.local/state}/abwrap
+ABWRAP_DATA_HOME    shared data directory, default ${XDG_DATA_HOME:-~/.local/share}/abwrap
+AGENTS_HOME         legacy top-level layout override
+AGENT_NAME          state bucket name if --agent is not supplied
+AGENT_PROFILE       profile if --profile is not supplied
+NET                 NET=0 disables network unless --net is passed
+PI_HOME             fallback source for first-run SSH migration, default ~/.pi
 ```
 
 ## Safety Notes
 
-Use `--profile external` or the default for remote-backed agents. Bind only the
-directories that the harness should read or write.
+Use the default `external` profile for remote-backed tools. Bind only the
+directories the tool should actually read or write.
 
-Use `--profile local` for local-model harnesses that need broad read access.
-This still keeps writes narrow unless you pass `--home write` or explicit
-writable binds.
+Use `local` for local-model tools that need broader read access.
 
-Avoid `--home write` unless you deliberately want full writable access to your
-real home.
+Avoid `--home write` unless you deliberately want the sandboxed command to have
+full writable access to your real home directory.
+
+For the complete option reference:
+
+```sh
+abwrap --help
+```
+
+## Development
+
+Run the test suite with:
+
+```sh
+tests/run-tests.sh
+```
+
+The suite runs Bash syntax checks, ShellCheck when installed, and dry-run
+behavior checks for the main mount modes.
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

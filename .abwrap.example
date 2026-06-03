@@ -1,0 +1,15 @@
+# Example project-local abwrap config.
+#
+# Copy this to .abwrap and adjust paths for your machine. The real .abwrap file
+# is ignored because it can contain personal directories or SSH choices.
+
+# Read-only host directories to expose inside the sandbox.
+# ro ~/notes
+# ro ~/wiki
+
+# Read-write host directories to expose inside the sandbox.
+# rw ./generated
+# rw ~/tmp
+
+# Optional project-specific agent SSH directory.
+# ssh-dir ~/.local/share/abwrap/ssh/my-project

@@ -15,9 +15,9 @@ Default behavior:
   - Current project/CWD is writable.
   - Real HOME path remains HOME: $HOME
   - Default profile is external: real HOME is hidden behind an empty tmpfs.
-  - Per-harness state is stored under ~/.agents/state/<agent>.
-  - ~/.ssh is the shared agent SSH directory from ~/.agents/ssh.
-  - ~/.agents/tools is mounted read-only and ~/.agents/tools/bin is on PATH.
+  - Per-harness state is stored under ~/.local/state/abwrap/<agent>.
+  - ~/.ssh is the shared agent SSH directory from ~/.local/share/abwrap/ssh.
+  - ~/.local/share/abwrap/tools is mounted read-only and its bin dir is on PATH.
   - ~/.tools is mounted read-only when present, so Node/nodenv shims work.
   - Network is enabled by default.
 
@@ -38,7 +38,7 @@ Options:
 
   -p, --preset NAME
       Load wrapper arguments and an optional default command from:
-        ~/.agents/presets/NAME
+        ~/.config/abwrap/presets/NAME
 
       Presets are defaults. Wrapper options after -p/--preset are still
       parsed normally and are added after the preset's wrapper options.
@@ -49,7 +49,7 @@ Options:
         $PROGRAM -p hermes -b ~/tmp ~/wiki -- hermes --some-flag
 
   --agent NAME
-      State bucket name under ~/.agents/state.
+      State bucket name under ~/.local/state/abwrap.
       Default: basename of the command, or "default" when no command is given.
 
   --cwd MODE
@@ -93,16 +93,16 @@ Options:
         ~/.config/hermes-agent
 
       Backed by:
-        ~/.agents/state/<agent>/home/.config/hermes-agent
+        ~/.local/state/abwrap/<agent>/home/.config/hermes-agent
 
   --home MODE
       Overrides profile HOME behavior.
 
       Modes:
         hidden   Hide real HOME with an empty tmpfs overlay.
-                 HOME still points to the normal path, e.g. /home/alf.
-                 Only explicit binds such as ~/.agents state, ~/.ssh,
-                 ~/.tools, project, --persist, and -b paths appear.
+                 HOME still points to the normal path, e.g. /home/user.
+                 Only explicit binds such as abwrap state, ~/.ssh, ~/.tools,
+                 project, --persist, and -b paths appear.
 
         read     Real HOME is visible read-only.
                  Writable exceptions can be added with -b.
@@ -111,20 +111,20 @@ Options:
                  Deliberate full-home write access.
 
   --agent-tools MODE
-      Controls ~/.agents/tools.
+      Controls ~/.local/share/abwrap/tools.
 
       Modes:
-        read     Mount read-only and add ~/.agents/tools/bin to PATH. Default.
-        write    Mount writable and add ~/.agents/tools/bin to PATH.
-        none     Do not mount ~/.agents/tools or add it to PATH.
+        read     Mount read-only and add its bin directory to PATH. Default.
+        write    Mount writable and add its bin directory to PATH.
+        none     Do not mount shared tools or add them to PATH.
 
   --agent-tools-dir DIR
       Override shared agent tools directory.
-      Default: ~/.agents/tools
+      Default: ~/.local/share/abwrap/tools
 
   --ssh-dir DIR
       Override shared agent SSH directory mounted as ~/.ssh.
-      Default: ~/.agents/ssh
+      Default: ~/.local/share/abwrap/ssh
 
   --net
       Enable network access.
@@ -134,7 +134,7 @@ Options:
 
   --real-ssh
       Mount the real ~/.ssh directory read-only instead of the
-      shared agent SSH directory (~/.agents/ssh). Useful when you
+      shared agent SSH directory. Useful when you
       intentionally need access to the host's SSH keys and known_hosts.
 
   --no-project-config
@@ -147,8 +147,8 @@ Options:
       Accept dangerous .abwrap binds without an interactive prompt.
       This also accepts non-dangerous .abwrap binds.
 
-  --dry-run
-      Print the final bwrap command and exit without running it.
+  -n, --dry-run
+      Print a readable sandbox plan and exit without running it.
       Useful for auditing profiles, presets, .abwrap, and bind order.
 
   -h, --help
@@ -158,9 +158,21 @@ Environment:
   PROJECT
       Project directory if --project is not supplied.
 
+  ABWRAP_CONFIG_HOME
+      abwrap configuration directory.
+      Default: \${XDG_CONFIG_HOME:-~/.config}/abwrap
+
+  ABWRAP_STATE_HOME
+      abwrap state directory.
+      Default: \${XDG_STATE_HOME:-~/.local/state}/abwrap
+
+  ABWRAP_DATA_HOME
+      abwrap shared data directory.
+      Default: \${XDG_DATA_HOME:-~/.local/share}/abwrap
+
   AGENTS_HOME
-      Top-level agent state directory.
-      Default: ~/.agents
+      Legacy top-level directory override. When set, defaults use the old
+      AGENTS_HOME layout unless the ABWRAP_*_HOME variables are also set.
 
   AGENT_NAME
       State bucket name if --agent is not supplied.
@@ -179,16 +191,17 @@ Environment:
       Default: ~/.pi
 
 Layouts outside sandbox:
-  ~/.agents/ssh/
-  ~/.agents/tools/
-  ~/.agents/state/<agent>/{cache,config,share,home,bin}
+  ~/.config/abwrap/presets/
+  ~/.local/share/abwrap/ssh/
+  ~/.local/share/abwrap/tools/
+  ~/.local/state/abwrap/<agent>/{cache,config,share,home,bin}
 
 Layouts inside sandbox:
   ~/.ssh
-  ~/.agents/tools
-  XDG_CACHE_HOME=~/.agents/state/<agent>/cache
-  XDG_CONFIG_HOME=~/.agents/state/<agent>/config
-  XDG_DATA_HOME=~/.agents/state/<agent>/share
+  ~/.local/share/abwrap/tools
+  XDG_CACHE_HOME=~/.local/state/abwrap/<agent>/cache
+  XDG_CONFIG_HOME=~/.local/state/abwrap/<agent>/config
+  XDG_DATA_HOME=~/.local/state/abwrap/<agent>/share
 
 Examples:
   $PROGRAM -- codex
@@ -230,7 +243,7 @@ Examples:
   $PROGRAM --agent-tools none -- codex
       Start Codex without the shared agent tools mount.
 
-  $PROGRAM --ssh-dir ~/.agents/ssh/work -- codex
+  $PROGRAM --ssh-dir ~/.local/share/abwrap/ssh/work -- codex
       Start Codex with a separate agent SSH directory.
 
   $PROGRAM --cwd read -b ./plan -- pi
@@ -254,11 +267,11 @@ Examples:
   $PROGRAM --yes-project-config -- codex
       Load non-dangerous project-local .abwrap binds non-interactively.
 
-  $PROGRAM --dry-run -- codex
-      Print the bwrap command that would be executed.
+  $PROGRAM -n -- codex
+      Print the sandbox plan that would be executed.
 
   $PROGRAM
-      Start bash in the current project using ~/.agents/state/default.
+      Start bash in the current project using ~/.local/state/abwrap/default.
 EOF
 }
 
@@ -360,7 +373,10 @@ is_dangerous_project_bind() {
     "$REAL_HOME/.aws"
     "$REAL_HOME/.config/gh"
     "$REAL_HOME/.kube"
-    "$AGENTS_HOME"
+    "$ABWRAP_CONFIG_HOME"
+    "$ABWRAP_STATE_HOME"
+    "$ABWRAP_DATA_HOME"
+    "$LEGACY_AGENTS_HOME"
   )
 
   for sensitive in "${exact_sensitive_paths[@]}"; do
@@ -433,11 +449,114 @@ print_shell_command() {
   printf '\n'
 }
 
+print_bind_entries() {
+  local label="$1"
+  local wanted="$2"
+  shift
+  shift
+  local args_ref=("$@")
+  local i=0
+  local op
+  local printed=0
+
+  [[ "${#args_ref[@]}" -gt 0 ]] || return 0
+
+  while [[ "$i" -lt "${#args_ref[@]}" ]]; do
+    op="${args_ref[$i]}"
+    case "$op" in
+      --bind)
+        if [[ "$wanted" == "rw" ]]; then
+          if [[ "$printed" == "0" ]]; then
+            printf '%s:\n' "$label"
+            printed=1
+          fi
+          printf '  %s -> %s\n' "${args_ref[$((i + 1))]}" "${args_ref[$((i + 2))]}"
+        fi
+        ((i += 3))
+        ;;
+      --ro-bind)
+        if [[ "$wanted" == "ro" ]]; then
+          if [[ "$printed" == "0" ]]; then
+            printf '%s:\n' "$label"
+            printed=1
+          fi
+          printf '  %s -> %s\n' "${args_ref[$((i + 1))]}" "${args_ref[$((i + 2))]}"
+        fi
+        ((i += 3))
+        ;;
+      --dir|--tmpfs|--dev|--proc)
+        ((i += 2))
+        ;;
+      *)
+        ((i += 1))
+        ;;
+    esac
+  done
+
+  if [[ "$printed" == "1" ]]; then
+    printf '\n'
+  fi
+}
+
+print_dry_run() {
+  local network_status="enabled"
+
+  if [[ "$NET_MODE" == "0" ]]; then
+    network_status="disabled"
+  fi
+
+  printf 'abwrap dry run\n'
+  printf '\n'
+
+  printf 'Command:\n  '
+  print_shell_command "${CMD[@]}"
+  printf '\n'
+
+  printf 'Settings:\n'
+  printf '  profile: %s\n' "$PROFILE"
+  printf '  agent: %s\n' "$AGENT_NAME"
+  printf '  network: %s\n' "$network_status"
+  printf '  working directory: %s\n' "$CWD_MOUNT_PATH"
+  if [[ "$HOME_MODE" == "hidden" ]]; then
+    printf '  home: hidden behind tmpfs at %s\n' "$REAL_HOME"
+  else
+    printf '  home: %s\n' "$HOME_MODE"
+  fi
+  printf '\n'
+
+  printf 'SSH:\n'
+  if [[ "$REAL_SSH" == "1" ]]; then
+    printf '  read-only real host keys: %s -> %s\n' "$REAL_HOME/.ssh" "$REAL_HOME/.ssh"
+  else
+    printf '  writable agent keys: %s -> %s\n' "$SSH_DIR" "$REAL_HOME/.ssh"
+  fi
+  printf '\n'
+
+  print_bind_entries "Writable host paths" rw \
+    "${PROJECT_BIND_ARGS[@]}" \
+    "${ABWRAP_STATE_BIND_ARGS[@]}" \
+    "${SSH_BIND_ARGS[@]}" \
+    "${AGENT_TOOLS_BIND_ARGS[@]}" \
+    "${BIND_ARGS[@]}"
+
+  print_bind_entries "Read-only host paths" ro \
+    --ro-bind / / \
+    "${HOME_MOUNT_ARGS[@]}" \
+    "${PROJECT_BIND_ARGS[@]}" \
+    "${SSH_BIND_ARGS[@]}" \
+    "${AGENT_TOOLS_BIND_ARGS[@]}" \
+    "${BIND_ARGS[@]}"
+
+  printf 'Writable scratch:\n'
+  printf '  /tmp\n'
+  printf '  /var/tmp\n'
+}
+
 prepare_state() {
   mkdir -p \
-    "$AGENTS_HOME" \
+    "$ABWRAP_DATA_HOME" \
     "$SSH_DIR" \
-    "$AGENTS_STATE_ROOT" \
+    "$ABWRAP_STATE_HOME" \
     "$AGENT_STATE" \
     "$AGENT_BIN" \
     "$AGENT_STATE/cache" \
@@ -449,8 +568,12 @@ prepare_state() {
     mkdir -p "$AGENT_TOOLS_DIR/bin"
   fi
 
-  if [[ "$SSH_DIR" == "$DEFAULT_SSH_DIR" && -d "$OLD_PI_HOME/ssh" && ! -e "$SSH_DIR/config" && -z "$(find "$SSH_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-    cp -a "$OLD_PI_HOME/ssh/." "$SSH_DIR/"
+  if [[ "$SSH_DIR" == "$DEFAULT_SSH_DIR" && ! -e "$SSH_DIR/config" && -z "$(find "$SSH_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    if [[ "$LEGACY_AGENTS_HOME" != "$ABWRAP_DATA_HOME" && -d "$LEGACY_AGENTS_HOME/ssh" ]]; then
+      cp -a "$LEGACY_AGENTS_HOME/ssh/." "$SSH_DIR/"
+    elif [[ -d "$OLD_PI_HOME/ssh" ]]; then
+      cp -a "$OLD_PI_HOME/ssh/." "$SSH_DIR/"
+    fi
   fi
 
   chmod 700 "$SSH_DIR"
@@ -593,7 +716,7 @@ load_project_config() {
 
     dangerous=0
     if [[ "$mode" == "ssh-dir" ]]; then
-      if ! path_is_or_under "$resolved" "$DEFAULT_SSH_DIR"; then
+      if ! path_is_or_under "$resolved" "$DEFAULT_SSH_DIR" && ! path_is_or_under "$resolved" "$LEGACY_AGENTS_HOME/ssh"; then
         dangerous=1
         has_dangerous=1
       fi
@@ -644,9 +767,14 @@ load_project_config() {
 
 load_preset() {
   local name="$1"
-  local file="$HOME/.agents/presets/$name"
+  local file="$PRESET_DIR/$name"
+  local legacy_file="$LEGACY_PRESET_DIR/$name"
   local in_command=0
   local line
+
+  if [[ ! -f "$file" && -f "$legacy_file" ]]; then
+    file="$legacy_file"
+  fi
 
   [[ -f "$file" ]] || die "preset not found: $file"
 
@@ -748,7 +876,7 @@ expand_presets() {
 
 is_wrapper_option() {
   case "$1" in
-    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|--dry-run|-h|--help)
+    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -758,10 +886,22 @@ is_wrapper_option() {
 }
 
 PROJECT="${PROJECT:-$PWD}"
-AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
 OLD_PI_HOME="${PI_HOME:-$HOME/.pi}"
 
 REAL_HOME="$(realpath_m "$HOME")"
+
+if [[ -n "${AGENTS_HOME:-}" ]]; then
+  ABWRAP_CONFIG_HOME="${ABWRAP_CONFIG_HOME:-$AGENTS_HOME}"
+  ABWRAP_STATE_HOME="${ABWRAP_STATE_HOME:-$AGENTS_HOME/state}"
+  ABWRAP_DATA_HOME="${ABWRAP_DATA_HOME:-$AGENTS_HOME}"
+else
+  ABWRAP_CONFIG_HOME="${ABWRAP_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/abwrap}"
+  ABWRAP_STATE_HOME="${ABWRAP_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/abwrap}"
+  ABWRAP_DATA_HOME="${ABWRAP_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/abwrap}"
+fi
+LEGACY_AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
+PRESET_DIR="$ABWRAP_CONFIG_HOME/presets"
+LEGACY_PRESET_DIR="$LEGACY_AGENTS_HOME/presets"
 
 EXTRA_BINDS=()
 EXTRA_RO_BINDS=()
@@ -780,7 +920,6 @@ CWD_MODE="write"
 CWD_EXPLICIT=0
 CWD_ALIAS=""
 NET_MODE="${NET:-1}"
-NET_EXPLICIT=0
 REAL_SSH=0
 AGENT_TOOLS_MODE="read"
 AGENT_TOOLS_DIR=""
@@ -965,13 +1104,11 @@ while [[ $# -gt 0 ]]; do
 
     --net)
       NET_MODE=1
-      NET_EXPLICIT=1
       shift
       ;;
 
     --no-net)
       NET_MODE=0
-      NET_EXPLICIT=1
       shift
       ;;
 
@@ -995,7 +1132,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
 
-    --dry-run)
+    -n|--dry-run)
       DRY_RUN=1
       shift
       ;;
@@ -1051,14 +1188,18 @@ if [[ "$AGENT_NAME" == "pi" && "$HOME_MODE" == "hidden" ]] && ! has_persist_path
 fi
 
 PROJECT="$(realpath_m "$PROJECT")"
-AGENTS_HOME="$(realpath_m "$AGENTS_HOME")"
+ABWRAP_CONFIG_HOME="$(realpath_m "$ABWRAP_CONFIG_HOME")"
+ABWRAP_STATE_HOME="$(realpath_m "$ABWRAP_STATE_HOME")"
+ABWRAP_DATA_HOME="$(realpath_m "$ABWRAP_DATA_HOME")"
+LEGACY_AGENTS_HOME="$(realpath_m "$LEGACY_AGENTS_HOME")"
+PRESET_DIR="$(realpath_m "$PRESET_DIR")"
+LEGACY_PRESET_DIR="$(realpath_m "$LEGACY_PRESET_DIR")"
 OLD_PI_HOME="$(realpath_m "$OLD_PI_HOME")"
-AGENT_TOOLS_DIR="$(realpath_m "${AGENT_TOOLS_DIR:-$AGENTS_HOME/tools}")"
-DEFAULT_SSH_DIR="$(realpath_m "$AGENTS_HOME/ssh")"
+AGENT_TOOLS_DIR="$(realpath_m "${AGENT_TOOLS_DIR:-$ABWRAP_DATA_HOME/tools}")"
+DEFAULT_SSH_DIR="$(realpath_m "$ABWRAP_DATA_HOME/ssh")"
 SSH_DIR="$(realpath_m "${SSH_DIR:-$DEFAULT_SSH_DIR}")"
 
-AGENTS_STATE_ROOT="$AGENTS_HOME/state"
-AGENT_STATE="$AGENTS_STATE_ROOT/$AGENT_NAME"
+AGENT_STATE="$ABWRAP_STATE_HOME/$AGENT_NAME"
 AGENT_BIN="$AGENT_STATE/bin"
 
 if [[ ! -d "$PROJECT" ]]; then
@@ -1081,8 +1222,16 @@ if [[ -n "$CWD_ALIAS" ]]; then
   [[ -d "$CWD_ALIAS" ]] || die "--cwd-alias destination must exist as a host directory: $CWD_ALIAS"
 fi
 
-if [[ "$AGENTS_HOME" == "/" ]]; then
-  die "refusing to use / as AGENTS_HOME"
+if [[ "$ABWRAP_CONFIG_HOME" == "/" ]]; then
+  die "refusing to use / as ABWRAP_CONFIG_HOME"
+fi
+
+if [[ "$ABWRAP_STATE_HOME" == "/" ]]; then
+  die "refusing to use / as ABWRAP_STATE_HOME"
+fi
+
+if [[ "$ABWRAP_DATA_HOME" == "/" ]]; then
+  die "refusing to use / as ABWRAP_DATA_HOME"
 fi
 
 if [[ "$AGENT_STATE" == "/" ]]; then
@@ -1230,9 +1379,8 @@ else
   )
 fi
 
-AGENTS_BIND_ARGS=(
-  --dir "$AGENTS_HOME"
-  --dir "$AGENTS_STATE_ROOT"
+ABWRAP_STATE_BIND_ARGS=(
+  --dir "$ABWRAP_STATE_HOME"
   --dir "$AGENT_STATE"
   --bind "$AGENT_STATE" "$AGENT_STATE"
 )
@@ -1274,7 +1422,7 @@ BWRAP_CMD=(
 
   "${HOME_MOUNT_ARGS[@]}"
   "${PROJECT_BIND_ARGS[@]}"
-  "${AGENTS_BIND_ARGS[@]}"
+  "${ABWRAP_STATE_BIND_ARGS[@]}"
   "${SSH_BIND_ARGS[@]}"
   "${AGENT_TOOLS_BIND_ARGS[@]}"
   "${BIND_ARGS[@]}"
@@ -1298,7 +1446,7 @@ BWRAP_CMD=(
 )
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  print_shell_command "${BWRAP_CMD[@]}"
+  print_dry_run
   exit 0
 fi
 
