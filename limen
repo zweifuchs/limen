@@ -71,11 +71,13 @@ Options:
       but does not hide paths stored in project files, logs, git metadata,
       tool output, or dry-run output.
 
+  --rw DIR...
   -b, --bind DIR...
       Bind one or more extra directories read-write.
       May be repeated.
       Supports shell brace expansion.
 
+  --ro DIR...
   -r, --ro-bind DIR...
       Bind one or more extra directories read-only.
       May be repeated.
@@ -109,6 +111,17 @@ Options:
 
         write    Real HOME is visible writable.
                  Deliberate full-home write access.
+
+  --host-root MODE
+      Controls broad read-only access to the host filesystem root.
+
+      Modes:
+        read     Mount / read-only. Default.
+        none     Do not mount / broadly. Advanced mode; commands may need
+                 explicit --ro or --rw runtime/tool directories to start.
+
+  --no-host-root
+      Equivalent to --host-root none.
 
   --agent-tools MODE
       Controls ~/.local/share/limen/tools.
@@ -274,6 +287,18 @@ die() {
 
 realpath_m() {
   realpath -m "$1"
+}
+
+realpath_ms() {
+  realpath -sm "$1"
+}
+
+resolve_bind_path() {
+  if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+    realpath_ms "$1"
+  else
+    realpath_m "$1"
+  fi
 }
 
 sanitize_agent_name() {
@@ -512,6 +537,7 @@ print_dry_run() {
   printf '  profile: %s\n' "$PROFILE"
   printf '  agent: %s\n' "$AGENT_NAME"
   printf '  network: %s\n' "$network_status"
+  printf '  host root: %s\n' "$HOST_ROOT_MODE"
   printf '  working directory: %s\n' "$CWD_MOUNT_PATH"
   if [[ "$HOME_MODE" == "hidden" ]]; then
     printf '  home: hidden behind tmpfs at %s\n' "$REAL_HOME"
@@ -536,7 +562,7 @@ print_dry_run() {
     "${BIND_ARGS[@]}"
 
   print_bind_entries "Read-only host paths" ro \
-    --ro-bind / / \
+    "${HOST_ROOT_BIND_ARGS[@]}" \
     "${HOME_MOUNT_ARGS[@]}" \
     "${PROJECT_BIND_ARGS[@]}" \
     "${SSH_BIND_ARGS[@]}" \
@@ -859,7 +885,7 @@ expand_presets() {
 
 is_wrapper_option() {
   case "$1" in
-    --|-b|--bind|-r|--ro-bind|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|-b|--bind|--rw|-r|--ro-bind|--ro|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -895,6 +921,7 @@ CWD_MODE="write"
 CWD_EXPLICIT=0
 CWD_ALIAS=""
 NET_MODE="${NET:-1}"
+HOST_ROOT_MODE="read"
 REAL_SSH=0
 AGENT_TOOLS_MODE="read"
 AGENT_TOOLS_DIR=""
@@ -978,9 +1005,10 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
 
-    -b|--bind)
+    -b|--bind|--rw)
+      bind_option="$1"
       shift
-      [[ $# -gt 0 ]] || die "--bind requires at least one path"
+      [[ $# -gt 0 ]] || die "$bind_option requires at least one path"
 
       got_bind=0
       while [[ $# -gt 0 ]]; do
@@ -990,7 +1018,7 @@ while [[ $# -gt 0 ]]; do
 
         case "$1" in
           -*)
-            die "unknown option while parsing --bind: $1"
+            die "unknown option while parsing $bind_option: $1"
             ;;
           *)
             EXTRA_BINDS+=("$1")
@@ -1000,12 +1028,13 @@ while [[ $# -gt 0 ]]; do
         esac
       done
 
-      [[ "$got_bind" == "1" ]] || die "--bind requires at least one path"
+      [[ "$got_bind" == "1" ]] || die "$bind_option requires at least one path"
       ;;
 
-    -r|--ro-bind)
+    -r|--ro-bind|--ro)
+      ro_bind_option="$1"
       shift
-      [[ $# -gt 0 ]] || die "--ro-bind requires at least one path"
+      [[ $# -gt 0 ]] || die "$ro_bind_option requires at least one path"
 
       got_ro_bind=0
       while [[ $# -gt 0 ]]; do
@@ -1015,7 +1044,7 @@ while [[ $# -gt 0 ]]; do
 
         case "$1" in
           -*)
-            die "unknown option while parsing --ro-bind: $1"
+            die "unknown option while parsing $ro_bind_option: $1"
             ;;
           *)
             EXTRA_RO_BINDS+=("$1")
@@ -1025,7 +1054,7 @@ while [[ $# -gt 0 ]]; do
         esac
       done
 
-      [[ "$got_ro_bind" == "1" ]] || die "--ro-bind requires at least one path"
+      [[ "$got_ro_bind" == "1" ]] || die "$ro_bind_option requires at least one path"
       ;;
 
     --persist)
@@ -1046,6 +1075,25 @@ while [[ $# -gt 0 ]]; do
           die "--home must be one of: hidden, read, write"
           ;;
       esac
+      shift
+      ;;
+
+    --host-root)
+      shift
+      [[ $# -gt 0 ]] || die "--host-root requires one of: read, none"
+      case "$1" in
+        read|none)
+          HOST_ROOT_MODE="$1"
+          ;;
+        *)
+          die "--host-root must be one of: read, none"
+          ;;
+      esac
+      shift
+      ;;
+
+    --no-host-root)
+      HOST_ROOT_MODE="none"
       shift
       ;;
 
@@ -1147,6 +1195,14 @@ case "$PROFILE" in
     ;;
 esac
 
+case "$HOST_ROOT_MODE" in
+  read|none)
+    ;;
+  *)
+    die "--host-root must be one of: read, none"
+    ;;
+esac
+
 if [[ "${#CMD[@]}" -eq 0 ]]; then
   CMD=(bash)
   if [[ "$AGENT_NAME_EXPLICIT" == "0" && -z "$AGENT_NAME" ]]; then
@@ -1227,13 +1283,27 @@ if [[ "$NET_MODE" == "0" ]]; then
   NET_ARGS+=(--unshare-net)
 fi
 
+HOST_ROOT_BIND_ARGS=()
+case "$HOST_ROOT_MODE" in
+  read)
+    HOST_ROOT_BIND_ARGS=(--ro-bind / /)
+    ;;
+  none)
+    ;;
+  *)
+    die "internal error: invalid HOST_ROOT_MODE: $HOST_ROOT_MODE"
+    ;;
+esac
+
 HOME_MOUNT_ARGS=()
 case "$HOME_MODE" in
   hidden)
     HOME_MOUNT_ARGS+=(--tmpfs "$REAL_HOME")
     ;;
   read)
-    # Covered by --ro-bind / /
+    if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+      HOME_MOUNT_ARGS+=(--ro-bind "$REAL_HOME" "$REAL_HOME")
+    fi
     ;;
   write)
     HOME_MOUNT_ARGS+=(--bind "$REAL_HOME" "$REAL_HOME")
@@ -1247,21 +1317,25 @@ BIND_ARGS=()
 
 add_rw_bind() {
   local src
-  src="$(realpath_m "$1")"
+  src="$(resolve_bind_path "$1")"
 
   [[ -d "$src" ]] || die "bind source is not a directory: $src"
 
-  BIND_ARGS+=(--dir "$src")
+  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
+    BIND_ARGS+=(--dir "$src")
+  fi
   BIND_ARGS+=(--bind "$src" "$src")
 }
 
 add_ro_bind() {
   local src
-  src="$(realpath_m "$1")"
+  src="$(resolve_bind_path "$1")"
 
   [[ -d "$src" ]] || die "ro-bind source is not a directory: $src"
 
-  BIND_ARGS+=(--dir "$src")
+  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
+    BIND_ARGS+=(--dir "$src")
+  fi
   BIND_ARGS+=(--ro-bind "$src" "$src")
 }
 
@@ -1303,16 +1377,24 @@ PROJECT_BIND_ARGS=()
 CWD_MOUNT_PATH="${CWD_ALIAS:-$PROJECT}"
 case "$CWD_MODE" in
   write)
-    PROJECT_BIND_ARGS=(
-      --dir "$CWD_MOUNT_PATH"
-      --bind "$PROJECT" "$CWD_MOUNT_PATH"
-    )
+    if [[ "$HOST_ROOT_MODE" == "none" && "$PROJECT" == "$CWD_MOUNT_PATH" ]]; then
+      PROJECT_BIND_ARGS=(--bind "$PROJECT" "$CWD_MOUNT_PATH")
+    else
+      PROJECT_BIND_ARGS=(
+        --dir "$CWD_MOUNT_PATH"
+        --bind "$PROJECT" "$CWD_MOUNT_PATH"
+      )
+    fi
     ;;
   read)
-    PROJECT_BIND_ARGS=(
-      --dir "$CWD_MOUNT_PATH"
-      --ro-bind "$PROJECT" "$CWD_MOUNT_PATH"
-    )
+    if [[ "$HOST_ROOT_MODE" == "none" && "$PROJECT" == "$CWD_MOUNT_PATH" ]]; then
+      PROJECT_BIND_ARGS=(--ro-bind "$PROJECT" "$CWD_MOUNT_PATH")
+    else
+      PROJECT_BIND_ARGS=(
+        --dir "$CWD_MOUNT_PATH"
+        --ro-bind "$PROJECT" "$CWD_MOUNT_PATH"
+      )
+    fi
     ;;
   *)
     die "internal error: invalid CWD_MODE: $CWD_MODE"
@@ -1341,10 +1423,14 @@ fi
 
 SSH_BIND_ARGS=()
 if [[ "$REAL_SSH" == "1" ]]; then
-  SSH_BIND_ARGS=(
-    --dir "$REAL_HOME/.ssh"
-    --ro-bind "$REAL_HOME/.ssh" "$REAL_HOME/.ssh"
-  )
+  if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+    SSH_BIND_ARGS=(--ro-bind "$REAL_HOME/.ssh" "$REAL_HOME/.ssh")
+  else
+    SSH_BIND_ARGS=(
+      --dir "$REAL_HOME/.ssh"
+      --ro-bind "$REAL_HOME/.ssh" "$REAL_HOME/.ssh"
+    )
+  fi
 else
   SSH_BIND_ARGS=(
     --dir "$REAL_HOME/.ssh"
@@ -1352,25 +1438,37 @@ else
   )
 fi
 
-LIMEN_STATE_BIND_ARGS=(
-  --dir "$LIMEN_STATE_HOME"
-  --dir "$AGENT_STATE"
-  --bind "$AGENT_STATE" "$AGENT_STATE"
-)
+if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+  LIMEN_STATE_BIND_ARGS=(--bind "$AGENT_STATE" "$AGENT_STATE")
+else
+  LIMEN_STATE_BIND_ARGS=(
+    --dir "$LIMEN_STATE_HOME"
+    --dir "$AGENT_STATE"
+    --bind "$AGENT_STATE" "$AGENT_STATE"
+  )
+fi
 
 AGENT_TOOLS_BIND_ARGS=()
 case "$AGENT_TOOLS_MODE" in
   read)
-    AGENT_TOOLS_BIND_ARGS=(
-      --dir "$AGENT_TOOLS_DIR"
-      --ro-bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR"
-    )
+    if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+      AGENT_TOOLS_BIND_ARGS=(--ro-bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR")
+    else
+      AGENT_TOOLS_BIND_ARGS=(
+        --dir "$AGENT_TOOLS_DIR"
+        --ro-bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR"
+      )
+    fi
     ;;
   write)
-    AGENT_TOOLS_BIND_ARGS=(
-      --dir "$AGENT_TOOLS_DIR"
-      --bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR"
-    )
+    if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+      AGENT_TOOLS_BIND_ARGS=(--bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR")
+    else
+      AGENT_TOOLS_BIND_ARGS=(
+        --dir "$AGENT_TOOLS_DIR"
+        --bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR"
+      )
+    fi
     ;;
   none)
     ;;
@@ -1391,7 +1489,7 @@ BWRAP_CMD=(
   --unshare-uts
   "${NET_ARGS[@]}"
 
-  --ro-bind / /
+  "${HOST_ROOT_BIND_ARGS[@]}"
 
   "${HOME_MOUNT_ARGS[@]}"
   "${PROJECT_BIND_ARGS[@]}"

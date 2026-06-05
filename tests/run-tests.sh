@@ -42,6 +42,20 @@ assert_contains() {
   ok "$name"
 }
 
+assert_not_contains() {
+  local haystack="$1"
+  local needle="$2"
+  local name="$3"
+
+  if [[ "$haystack" == *"$needle"* ]]; then
+    printf 'unexpected: %s\n' "$needle" >&2
+    printf 'output: %s\n' "$haystack" >&2
+    fail "$name"
+  fi
+
+  ok "$name"
+}
+
 run_limen() {
   HOME="$home" XDG_CONFIG_HOME="$xdg_config" XDG_STATE_HOME="$xdg_state" XDG_DATA_HOME="$xdg_data" "$LIMEN" "$@"
 }
@@ -96,6 +110,21 @@ assert_contains "$agents_home_cmd" "$xdg_state/limen/bash -> $xdg_state/limen/ba
 no_net_cmd="$(run_dry --no-net -- bash)"
 assert_contains "$no_net_cmd" "network: disabled" "no-net unshares network"
 
+no_host_root_cmd="$(run_dry --host-root none -- bash)"
+assert_contains "$no_host_root_cmd" "host root: none" "host root none setting"
+assert_not_contains "$no_host_root_cmd" "  / -> /" "host root none omits root bind"
+
+no_host_root_alias_cmd="$(run_dry --no-host-root -- bash)"
+assert_contains "$no_host_root_alias_cmd" "host root: none" "no-host-root alias"
+
+home_read_no_host_root_cmd="$(run_dry --host-root none --home read -- bash)"
+assert_contains "$home_read_no_host_root_cmd" "$home -> $home" "home read explicit without host root"
+
+if [[ -d /lib64 ]]; then
+  lib64_no_host_root_cmd="$(run_dry --host-root none --ro /lib64 -- bash)"
+  assert_contains "$lib64_no_host_root_cmd" "/lib64 -> /lib64" "host root none preserves bind symlink path"
+fi
+
 locked_cmd="$(run_dry --profile locked -- bash)"
 assert_contains "$locked_cmd" "$project -> $project" "locked project read-only"
 
@@ -105,6 +134,10 @@ mkdir -p "$rw_dir" "$ro_dir"
 bind_cmd="$(run_dry -b "$rw_dir" -r "$ro_dir" -- bash)"
 assert_contains "$bind_cmd" "$rw_dir -> $rw_dir" "writable bind"
 assert_contains "$bind_cmd" "$ro_dir -> $ro_dir" "read-only bind"
+
+bind_alias_cmd="$(run_dry --rw "$rw_dir" --ro "$ro_dir" -- bash)"
+assert_contains "$bind_alias_cmd" "$rw_dir -> $rw_dir" "writable bind alias"
+assert_contains "$bind_alias_cmd" "$ro_dir -> $ro_dir" "read-only bind alias"
 
 persist_cmd="$(run_dry --persist .codex -- codex)"
 assert_contains "$persist_cmd" "$xdg_state/limen/codex/home/.codex -> $home/.codex" "persist path"

@@ -61,13 +61,13 @@ limen
 Give the sandbox one extra writable directory:
 
 ```sh
-limen -b ~/tmp -- codex
+limen --rw ~/tmp -- codex
 ```
 
 Give it one extra read-only directory:
 
 ```sh
-limen -r ~/notes -- codex
+limen --ro ~/notes -- codex
 ```
 
 Make the project read-only:
@@ -80,6 +80,12 @@ Disable network access:
 
 ```sh
 limen --no-net -- codex
+```
+
+Do not expose the host filesystem root broadly:
+
+```sh
+limen --host-root none --ro /usr /bin /lib /lib64 -- codex
 ```
 
 Print the sandbox access plan without starting it:
