@@ -627,7 +627,17 @@ EOF
 exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"
 EOF
 
-  chmod 755 "$AGENT_BIN/ssh"
+  cat > "$AGENT_BIN/scp" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/scp -F "$HOME/.ssh/config" "$@"
+EOF
+
+  cat > "$AGENT_BIN/sftp" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/sftp -F "$HOME/.ssh/config" "$@"
+EOF
+
+  chmod 755 "$AGENT_BIN/ssh" "$AGENT_BIN/scp" "$AGENT_BIN/sftp"
 }
 
 print_project_config_binds() {
