@@ -1,0 +1,10 @@
+# Locked review preset example.
+#
+# The project is read-only, but ./review-output is writable when it exists.
+
+profile locked
+rw ./review-output
+net off
+
+---
+codex

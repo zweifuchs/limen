@@ -234,6 +234,12 @@ persist .codex
 ssh-dir .limen/ssh
 ```
 
+Blank lines and `#` comments are ignored. Inline comments are allowed:
+
+```text
+rw ./generated  # writable build output
+```
+
 Relative paths are resolved from the project directory. Paths starting with
 `~/` are resolved from the real home directory.
 
@@ -363,6 +369,20 @@ persist .codex
 ```
 
 See [migratepresets.md](migratepresets.md) for the full migration mapping.
+
+## Examples
+
+Copyable examples live in [examples](examples):
+
+```text
+examples/
+  presets/
+  project/
+    .limen/
+      config
+      presets/
+      ssh/
+```
 
 ## Workspace Alias
 

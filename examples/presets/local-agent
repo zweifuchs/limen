@@ -1,0 +1,11 @@
+# Local-model agent preset example.
+#
+# This profile exposes real HOME read-only. Use it only for tools that need
+# broad local context, and add writable directories explicitly.
+
+profile local
+rw ~/tmp
+ro ~/wiki
+
+---
+my-local-agent

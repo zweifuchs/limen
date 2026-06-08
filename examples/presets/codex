@@ -1,0 +1,13 @@
+# Global Codex preset example.
+#
+# Install as:
+#   cp examples/presets/codex ~/.config/limen/presets/codex
+
+# Keep Codex state isolated under limen's per-agent state directory.
+persist .codex
+
+# Give Codex a private writable scratch directory from your real home.
+# rw ~/tmp
+
+---
+codex
