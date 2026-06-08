@@ -217,7 +217,8 @@ Environment:
 
 Layouts outside sandbox:
   PROJECT/.limen
-  PROJECT/.limen/{config,presets,ssh}/
+  PROJECT/.limen/{config,presets}/
+  PROJECT/.limen/ssh/ when selected with ssh-dir .limen/ssh
   ~/.config/limen/config
   ~/.config/limen/presets/
   ~/.local/share/limen/ssh/

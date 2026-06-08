@@ -9,9 +9,11 @@ ssh-dir .limen/ssh
 
 Limen creates `known_hosts` and a default `config` here when needed.
 
-Do not commit private keys. In a real project, add ignore rules such as:
+Do not commit private keys. This example directory includes a `.gitignore` that
+keeps generated SSH files and private keys out of Git:
 
 ```gitignore
-.limen/ssh/*
-!.limen/ssh/README.md
+*
+!.gitignore
+!README.md
 ```
