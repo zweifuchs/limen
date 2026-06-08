@@ -1,0 +1,17 @@
+# Project-local limen config.
+#
+# This file is loaded when limen runs from this project, unless
+# --no-project-config is passed.
+
+# Relative paths are resolved from the project root.
+rw ./generated
+rw ./review-output
+
+# Home paths are resolved from the real HOME.
+# ro ~/wiki
+
+# If .limen/ssh exists and no ssh-dir is set here or on the CLI, limen uses
+# .limen/ssh automatically and prints a warning.
+#
+# To use a different SSH directory explicitly, uncomment:
+# ssh-dir ~/.local/share/limen/ssh/example-project

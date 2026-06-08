@@ -1,0 +1,9 @@
+# Project-local Codex preset.
+#
+# Project presets take precedence over global presets with the same name.
+
+persist .codex
+rw ./generated
+
+---
+codex
