@@ -20,7 +20,20 @@ cp examples/presets/codex "${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config
 
 ## Expanded Project Layout
 
-The example project layout lives in:
+Create the standard expanded project layout with:
+
+```sh
+limen init
+```
+
+That creates `.limen/config` and `.limen/presets` without changing SSH
+behavior. Use project-local SSH only when you want it:
+
+```sh
+limen init --ssh
+```
+
+The copyable example project layout lives in:
 
 ```text
 examples/project/.limen/
@@ -33,7 +46,7 @@ an optional project-local SSH directory:
 PROJECT/.limen/
   config
   presets/
-  ssh/
+  ssh/  # optional; created by limen init --ssh
 ```
 
 Limen uses `PROJECT/.limen/ssh` automatically when that directory exists and no

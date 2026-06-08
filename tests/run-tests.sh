@@ -77,6 +77,34 @@ fi
 help="$(run_limen --help)"
 assert_contains "$help" "Sandbox agent work with bubblewrap." "help renders"
 assert_contains "$help" "/home/user" "help uses generic home example"
+assert_contains "$help" "init [--ssh]" "help includes init"
+
+init_project="$tmp/init-project"
+mkdir -p "$init_project"
+init_output="$(run_limen -C "$init_project" init)"
+assert_contains "$init_output" "created .limen/config" "init creates config"
+[[ -f "$init_project/.limen/config" ]] || fail "init config file exists"
+[[ -d "$init_project/.limen/presets" ]] || fail "init presets dir exists"
+[[ ! -e "$init_project/.limen/ssh" ]] || fail "init does not create ssh by default"
+ok "init keeps ssh unchanged"
+
+migrate_project="$tmp/migrate-project"
+mkdir -p "$migrate_project"
+cat > "$migrate_project/.limen" <<'PROJECT_CONFIG'
+rw ./generated
+PROJECT_CONFIG
+migrate_output="$(run_limen -C "$migrate_project" init)"
+assert_contains "$migrate_output" "moved .limen to .limen/config" "init migrates flat config"
+[[ -f "$migrate_project/.limen/config" ]] || fail "migrated config file exists"
+assert_contains "$(cat "$migrate_project/.limen/config")" "rw ./generated" "migrated config preserved"
+
+ssh_project="$tmp/ssh-project"
+mkdir -p "$ssh_project"
+ssh_output="$(run_limen -C "$ssh_project" init --ssh 2>&1)"
+assert_contains "$ssh_output" "created .limen/ssh/README.md" "init ssh readme"
+assert_contains "$ssh_output" "future runs use project-local SSH" "init ssh warning"
+[[ -f "$ssh_project/.limen/ssh/.gitignore" ]] || fail "init ssh gitignore exists"
+assert_contains "$(cat "$ssh_project/.limen/ssh/.gitignore")" "!README.md" "init ssh gitignore content"
 
 default_cmd="$(run_dry -- bash -lc true)"
 assert_contains "$default_cmd" "home: hidden behind tmpfs at $home" "default hides home"

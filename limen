@@ -7,6 +7,7 @@ usage() {
   cat <<EOF
 Usage:
   $PROGRAM [options] [--] [command...]
+  $PROGRAM init [--ssh]
 
 Sandbox agent work with bubblewrap.
 
@@ -20,6 +21,21 @@ Default behavior:
   - ~/.local/share/limen/tools is mounted read-only and its bin dir is on PATH.
   - ~/.tools is mounted read-only when present, so Node/nodenv shims work.
   - Network is enabled by default.
+
+Commands:
+  init
+      Create expanded project config at PROJECT/.limen.
+      Existing flat PROJECT/.limen files are moved to PROJECT/.limen/config.
+      By default, this does not create PROJECT/.limen/ssh, so SSH behavior is
+      unchanged.
+
+      Options:
+        --ssh  Also create PROJECT/.limen/ssh with README and .gitignore.
+               This makes future limen runs use project-local SSH.
+
+      Examples:
+        $PROGRAM init
+        $PROGRAM init --ssh
 
 Options:
   -C, --project DIR
@@ -648,6 +664,135 @@ EOF
   chmod 755 "$AGENT_BIN/ssh" "$AGENT_BIN/scp" "$AGENT_BIN/sftp"
 }
 
+write_init_config() {
+  local file="$1"
+
+  cat > "$file" <<'EOF'
+# Project-local limen config.
+#
+# Relative paths resolve from this project.
+# Home paths like ~/wiki resolve from the real HOME.
+
+# Read-only host directories to expose inside the sandbox.
+# ro ~/wiki
+
+# Read-write project directories to expose inside the sandbox.
+# rw ./generated
+
+# Uncomment to use a specific SSH directory.
+# ssh-dir ~/.local/share/limen/ssh/my-project
+EOF
+}
+
+write_init_ssh_readme() {
+  local file="$1"
+
+  cat > "$file" <<'EOF'
+# Project SSH Directory
+
+This directory is used as the sandbox ~/.ssh directory when it exists and no
+ssh-dir directive or --ssh-dir option is configured.
+
+Limen creates known_hosts and a default config here when needed.
+
+Do not commit private keys.
+EOF
+}
+
+write_init_ssh_gitignore() {
+  local file="$1"
+
+  cat > "$file" <<'EOF'
+*
+!.gitignore
+!README.md
+EOF
+}
+
+run_init() {
+  local create_ssh=0
+  local limen_path="$PROJECT/.limen"
+  local tmp_config="$PROJECT/.limen.config.$$"
+  local migrated=0
+  local saw_init=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      init)
+        [[ "$saw_init" == "0" ]] || die "init specified more than once"
+        saw_init=1
+        shift
+        ;;
+      -C|--project)
+        shift
+        [[ $# -gt 0 ]] || die "--project requires a directory"
+        shift
+        ;;
+      --ssh)
+        create_ssh=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        die "init unknown option: $1"
+        ;;
+    esac
+  done
+  [[ "$saw_init" == "1" ]] || die "internal error: init command not found"
+
+  PROJECT="$(realpath_m "$PROJECT")"
+  [[ -d "$PROJECT" ]] || die "PROJECT is not a directory: $PROJECT"
+
+  if [[ -f "$limen_path" && ! -L "$limen_path" ]]; then
+    [[ ! -e "$tmp_config" ]] || die "temporary init path already exists: $tmp_config"
+    mv "$limen_path" "$tmp_config"
+    mkdir "$limen_path"
+    mv "$tmp_config" "$limen_path/config"
+    migrated=1
+    printf '%s: moved .limen to .limen/config\n' "$PROGRAM"
+  elif [[ -d "$limen_path" ]]; then
+    :
+  elif [[ -e "$limen_path" ]]; then
+    die ".limen must be a regular file or directory: $limen_path"
+  else
+    mkdir "$limen_path"
+  fi
+
+  mkdir -p "$limen_path/presets"
+  printf '%s: ensured .limen/presets\n' "$PROGRAM"
+
+  if [[ "$migrated" == "0" ]]; then
+    if [[ -e "$limen_path/config" ]]; then
+      printf '%s: kept existing .limen/config\n' "$PROGRAM"
+    else
+      write_init_config "$limen_path/config"
+      printf '%s: created .limen/config\n' "$PROGRAM"
+    fi
+  fi
+
+  if [[ "$create_ssh" == "1" ]]; then
+    mkdir -p "$limen_path/ssh"
+    if [[ -e "$limen_path/ssh/README.md" ]]; then
+      printf '%s: kept existing .limen/ssh/README.md\n' "$PROGRAM"
+    else
+      write_init_ssh_readme "$limen_path/ssh/README.md"
+      printf '%s: created .limen/ssh/README.md\n' "$PROGRAM"
+    fi
+    if [[ -e "$limen_path/ssh/.gitignore" ]]; then
+      printf '%s: kept existing .limen/ssh/.gitignore\n' "$PROGRAM"
+    else
+      write_init_ssh_gitignore "$limen_path/ssh/.gitignore"
+      printf '%s: created .limen/ssh/.gitignore\n' "$PROGRAM"
+    fi
+    printf '%s: warning: .limen/ssh exists, so future runs use project-local SSH\n' "$PROGRAM" >&2
+  else
+    printf '%s: SSH unchanged; use "%s init --ssh" to create project-local SSH\n' "$PROGRAM" "$PROGRAM"
+  fi
+}
+
 print_project_config_binds() {
   local i
 
@@ -915,6 +1060,10 @@ pre_scan_args() {
         SAW_HELP=1
         ((i += 1))
         ;;
+      init)
+        SAW_INIT=1
+        ((i += 1))
+        ;;
       -p|--preset)
         [[ "$SAW_PRESET" == "0" ]] || die "only one preset may be specified"
         ((i += 1))
@@ -1080,6 +1229,7 @@ PRESET_FILE=""
 PRESET_SOURCE=""
 SAW_PRESET=0
 SAW_HELP=0
+SAW_INIT=0
 
 PROFILE="${AGENT_PROFILE:-external}"
 AGENT_NAME="${AGENT_NAME:-}"
@@ -1113,6 +1263,11 @@ DRY_RUN=0
 ORIGINAL_ARGV=("$@")
 
 pre_scan_args "${ORIGINAL_ARGV[@]}"
+
+if [[ "$SAW_INIT" == "1" ]]; then
+  run_init "${ORIGINAL_ARGV[@]}"
+  exit 0
+fi
 
 PROJECT="$(realpath_m "$PROJECT")"
 LIMEN_CONFIG_HOME="$(realpath_m "$LIMEN_CONFIG_HOME")"

@@ -293,8 +293,26 @@ or an expanded directory:
   config
   presets/
     codex
-  ssh/
 ```
+
+Create the expanded layout with:
+
+```sh
+limen init
+```
+
+If a flat `.limen` file already exists, `limen init` moves it to
+`.limen/config`. It does not create `.limen/ssh`, so SSH behavior is unchanged.
+
+Create project-local SSH explicitly with:
+
+```sh
+limen init --ssh
+```
+
+That creates `.limen/ssh/README.md` and `.limen/ssh/.gitignore`. Because
+`.limen/ssh` then exists, future limen runs in that project use project-local
+SSH instead of the shared SSH directory.
 
 Before applying project config, the wrapper prints the resolved bind and SSH
 paths and asks for confirmation. Sensitive locations such as `/`, `~`,
@@ -381,7 +399,7 @@ examples/
     .limen/
       config
       presets/
-      ssh/
+      ssh/  # optional; created by limen init --ssh
 ```
 
 ## Workspace Alias
