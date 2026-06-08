@@ -133,6 +133,7 @@ Persistent agent state is stored outside the sandbox:
 
 ```text
 ~/.config/limen/
+  config
   presets/
 
 ~/.local/share/limen/
@@ -197,6 +198,10 @@ Instead, `~/.ssh` inside the sandbox is backed by:
 ~/.local/share/limen/ssh
 ```
 
+If a project uses the expanded `.limen/` directory form and `.limen/ssh`
+already exists, limen uses that directory instead and prints a warning. It will
+create `known_hosts` and a default SSH `config` there when needed.
+
 Use a separate SSH directory for a project or account:
 
 ```sh
@@ -211,25 +216,85 @@ limen --real-ssh -- codex
 
 That mounts the real `~/.ssh` read-only.
 
-## Project Config
+## Config Syntax
 
-A project can define local `limen` binds in `.limen`:
+Limen config and preset files use the same directive syntax:
 
 ```text
+profile external
+cwd write
+host-root read
+home hidden
+net on
+agent-tools read
+
 ro ~/wiki
 rw ./generated
-rw ~/tmp
-ssh-dir ~/.local/share/limen/ssh/my-project
+persist .codex
+ssh-dir .limen/ssh
 ```
 
 Relative paths are resolved from the project directory. Paths starting with
 `~/` are resolved from the real home directory.
 
-Before applying `.limen`, the wrapper prints the resolved paths and asks for
-confirmation. Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`,
-`~/.aws`, `~/.config/gh`, `~/.kube`, limen config/state/data directories,
-legacy Limen directories under `~/.agents`, `/etc`, and `/usr/local/bin` are
-marked dangerous and require typing `allow`.
+Supported directives:
+
+```text
+profile MODE
+cwd read|write
+home hidden|read|write
+host-root read|none
+agent NAME
+agent-tools read|write|none
+agent-tools-dir DIR
+net on|off
+workspace
+cwd-alias PATH
+real-ssh
+no-host-root
+
+ro DIR
+rw DIR
+persist HOME_RELATIVE_PATH
+ssh-dir DIR
+```
+
+Configuration is applied in this order:
+
+```text
+~/.config/limen/config
+project config
+selected preset
+CLI options
+```
+
+Later layers override earlier scalar settings such as `profile`, `home`,
+`host-root`, `agent-tools`, and `ssh-dir`. Bind and persist directives are
+additive.
+
+## Project Config
+
+A project can define local `limen` config as either a single file:
+
+```text
+.limen
+```
+
+or an expanded directory:
+
+```text
+.limen/
+  config
+  presets/
+    codex
+  ssh/
+```
+
+Before applying project config, the wrapper prints the resolved bind and SSH
+paths and asks for confirmation. Sensitive locations such as `/`, `~`,
+`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.kube`, limen
+config/state/data directories, legacy Limen directories under `~/.agents`,
+`/etc`, and `/usr/local/bin` are marked dangerous and require typing `allow`.
 
 Useful flags:
 
@@ -244,22 +309,26 @@ This repository includes [.limen.example](.limen.example). The real
 
 ## Presets
 
-Presets live in:
+Presets can be project-local or global:
 
 ```text
+.limen/presets/NAME
 ~/.config/limen/presets/NAME
 ```
 
-Use one argument per line. A line containing only `---` separates wrapper
-arguments from the default command.
+Project presets take precedence over global presets with the same name. Presets
+use directive syntax. A line containing only `---` separates limen directives
+from the default command, which remains one argument per line.
 
 Example:
 
 ```text
---persist
-.codex
+persist .codex
+ro ~/wiki
 ---
 codex
+--model
+gpt-5
 ```
 
 Run it with:
@@ -279,6 +348,21 @@ A command after `--` overrides the preset command:
 ```sh
 limen -p codex -- bash
 ```
+
+Older argv-style preset files are no longer supported. For example, replace:
+
+```text
+--persist
+.codex
+```
+
+with:
+
+```text
+persist .codex
+```
+
+See [migratepresets.md](migratepresets.md) for the full migration mapping.
 
 ## Workspace Alias
 

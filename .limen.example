@@ -1,7 +1,8 @@
 # Example project-local limen config.
 #
-# Copy this to .limen and adjust paths for your machine. The real .limen file
-# is ignored because it can contain personal directories or SSH choices.
+# Copy this to .limen, or to .limen/config when using the expanded project
+# layout with .limen/presets and .limen/ssh. The real .limen file is ignored
+# because it can contain personal directories or SSH choices.
 
 # Read-only host directories to expose inside the sandbox.
 # ro ~/notes
@@ -11,5 +12,6 @@
 # rw ./generated
 # rw ~/tmp
 
-# Optional project-specific agent SSH directory.
+# Optional project-specific agent SSH directory. If .limen/ssh exists and no
+# ssh-dir is configured, limen uses it automatically with a warning.
 # ssh-dir ~/.local/share/limen/ssh/my-project
