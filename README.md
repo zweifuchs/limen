@@ -383,8 +383,6 @@ with:
 persist .codex
 ```
 
-See [migratepresets.md](migratepresets.md) for the full migration mapping.
-
 ## Examples
 
 Copyable examples live in [examples](examples):
