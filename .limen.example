@@ -12,6 +12,6 @@
 # rw ./generated
 # rw ~/tmp
 
-# Optional project-specific agent SSH directory. If .limen/ssh exists and no
-# ssh-dir is configured, limen uses it automatically with a warning.
+# Optional project-specific agent SSH directory.
+# For expanded project layout, use: ssh-dir .limen/ssh
 # ssh-dir ~/.local/share/limen/ssh/my-project

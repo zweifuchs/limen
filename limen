@@ -31,7 +31,8 @@ Commands:
 
       Options:
         --ssh  Also create PROJECT/.limen/ssh with README and .gitignore.
-               This makes future limen runs use project-local SSH.
+               Adds "ssh-dir .limen/ssh" to PROJECT/.limen/config, so future
+               limen runs use project-local SSH.
 
       Examples:
         $PROGRAM init
@@ -157,8 +158,6 @@ Options:
   --ssh-dir DIR
       Override shared agent SSH directory mounted as ~/.ssh.
       Default: ~/.local/share/limen/ssh
-      If PROJECT/.limen/ssh exists and no ssh-dir is configured, it is used
-      with a warning.
 
   --net
       Enable network access.
@@ -565,9 +564,6 @@ print_dry_run() {
     printf '  read-only real host keys: %s -> %s\n' "$REAL_HOME/.ssh" "$REAL_HOME/.ssh"
   else
     case "$SSH_DIR_SOURCE" in
-      project)
-        printf '  writable project keys: %s -> %s\n' "$SSH_DIR" "$REAL_HOME/.ssh"
-        ;;
       configured)
         printf '  writable configured keys: %s -> %s\n' "$SSH_DIR" "$REAL_HOME/.ssh"
         ;;
@@ -690,13 +686,31 @@ write_init_ssh_readme() {
   cat > "$file" <<'EOF'
 # Project SSH Directory
 
-This directory is used as the sandbox ~/.ssh directory when it exists and no
-ssh-dir directive or --ssh-dir option is configured.
+This directory is used as the sandbox ~/.ssh directory when project config or a
+preset contains:
+
+ssh-dir .limen/ssh
 
 Limen creates known_hosts and a default config here when needed.
 
 Do not commit private keys.
 EOF
+}
+
+ensure_init_ssh_config() {
+  local file="$1"
+
+  if [[ -f "$file" ]] && grep -Eq '^[[:space:]]*ssh-dir[[:space:]]+\.limen/ssh([[:space:]]*(#.*)?)?$' "$file"; then
+    printf '%s: kept existing ssh-dir .limen/ssh in .limen/config\n' "$PROGRAM"
+    return 0
+  fi
+
+  {
+    printf '\n'
+    printf '# Use project-local SSH for this project.\n'
+    printf 'ssh-dir .limen/ssh\n'
+  } >> "$file"
+  printf '%s: added ssh-dir .limen/ssh to .limen/config\n' "$PROGRAM"
 }
 
 write_init_ssh_gitignore() {
@@ -787,7 +801,8 @@ run_init() {
       write_init_ssh_gitignore "$limen_path/ssh/.gitignore"
       printf '%s: created .limen/ssh/.gitignore\n' "$PROGRAM"
     fi
-    printf '%s: warning: .limen/ssh exists, so future runs use project-local SSH\n' "$PROGRAM" >&2
+    ensure_init_ssh_config "$limen_path/config"
+    printf '%s: warning: .limen/config now selects project-local SSH\n' "$PROGRAM" >&2
   else
     printf '%s: SSH unchanged; use "%s init --ssh" to create project-local SSH\n' "$PROGRAM" "$PROGRAM"
   fi
@@ -966,7 +981,7 @@ check_project_config_binds() {
 
     dangerous=0
     if [[ "$mode" == "--ssh-dir" ]]; then
-      if ! path_is_or_under "$path" "$DEFAULT_SSH_DIR"; then
+      if ! path_is_or_under "$path" "$DEFAULT_SSH_DIR" && ! path_is_or_under "$path" "$PROJECT/.limen/ssh"; then
         dangerous=1
         has_dangerous=1
       fi
@@ -1131,7 +1146,6 @@ discover_project_config() {
   local entry="$PROJECT/.limen"
 
   PROJECT_CONFIG_FILE=""
-  PROJECT_LIMEN_DIR=""
   PROJECT_PRESET_DIR=""
 
   [[ "$PROJECT_CONFIG_MODE" != "off" ]] || return 0
@@ -1141,7 +1155,6 @@ discover_project_config() {
     PROJECT_CONFIG_FILE="$entry"
     PROJECT_CONFIG_DIR="$PROJECT"
   elif [[ -d "$entry" ]]; then
-    PROJECT_LIMEN_DIR="$entry"
     PROJECT_PRESET_DIR="$entry/presets"
     PROJECT_CONFIG_DIR="$entry"
     if [[ -e "$entry/config" ]]; then
@@ -1244,7 +1257,6 @@ REAL_SSH=0
 AGENT_TOOLS_MODE="read"
 AGENT_TOOLS_DIR=""
 SSH_DIR=""
-SSH_DIR_EXPLICIT=0
 SSH_DIR_SOURCE="shared"
 DEFAULT_SSH_DIR=""
 PROJECT_CONFIG_MODE="prompt"
@@ -1256,7 +1268,6 @@ PROJECT_CONFIG_RW_DANGEROUS=()
 PROJECT_CONFIG_SSH_DIR=""
 PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
 PROJECT_CONFIG_FILE=""
-PROJECT_LIMEN_DIR=""
 PROJECT_PRESET_DIR=""
 DRY_RUN=0
 
@@ -1472,7 +1483,6 @@ while [[ $# -gt 0 ]]; do
       shift
       [[ $# -gt 0 ]] || die "--ssh-dir requires a directory"
       SSH_DIR="$1"
-      SSH_DIR_EXPLICIT=1
       SSH_DIR_SOURCE="configured"
       shift
       ;;
@@ -1622,13 +1632,6 @@ fi
 SSH_DIR="$(realpath_m "$SSH_DIR")"
 if [[ "$SSH_DIR" == "/" ]]; then
   die "refusing to use / as SSH directory"
-fi
-
-if [[ "$SSH_DIR_EXPLICIT" == "0" && -n "$PROJECT_LIMEN_DIR" && -d "$PROJECT_LIMEN_DIR/ssh" ]]; then
-  SSH_DIR="$(realpath_m "$PROJECT_LIMEN_DIR/ssh")"
-  SSH_DIR_SOURCE="project"
-  printf '%s: using project-local SSH directory: %s\n' "$PROGRAM" "$SSH_DIR" >&2
-  printf '%s: this may contain credentials; avoid committing private keys\n' "$PROGRAM" >&2
 fi
 
 NET_ARGS=()

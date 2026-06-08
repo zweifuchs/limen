@@ -49,8 +49,11 @@ PROJECT/.limen/
   ssh/  # optional; created by limen init --ssh
 ```
 
-Limen uses `PROJECT/.limen/ssh` automatically when that directory exists and no
-`ssh-dir` directive or `--ssh-dir` CLI option is set.
+Project-local SSH is selected explicitly with a config or preset directive:
+
+```text
+ssh-dir .limen/ssh
+```
 
 ## Comments
 

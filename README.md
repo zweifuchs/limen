@@ -198,10 +198,6 @@ Instead, `~/.ssh` inside the sandbox is backed by:
 ~/.local/share/limen/ssh
 ```
 
-If a project uses the expanded `.limen/` directory form and `.limen/ssh`
-already exists, limen uses that directory instead and prints a warning. It will
-create `known_hosts` and a default SSH `config` there when needed.
-
 Use a separate SSH directory for a project or account:
 
 ```sh
@@ -311,8 +307,9 @@ limen init --ssh
 ```
 
 That creates `.limen/ssh/README.md` and `.limen/ssh/.gitignore`. Because
-`.limen/ssh` then exists, future limen runs in that project use project-local
-SSH instead of the shared SSH directory.
+`limen init --ssh` also adds `ssh-dir .limen/ssh` to `.limen/config`, future
+limen runs in that project use project-local SSH instead of the shared SSH
+directory.
 
 Before applying project config, the wrapper prints the resolved bind and SSH
 paths and asks for confirmation. Sensitive locations such as `/`, `~`,

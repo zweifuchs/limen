@@ -102,9 +102,11 @@ ssh_project="$tmp/ssh-project"
 mkdir -p "$ssh_project"
 ssh_output="$(run_limen -C "$ssh_project" init --ssh 2>&1)"
 assert_contains "$ssh_output" "created .limen/ssh/README.md" "init ssh readme"
-assert_contains "$ssh_output" "future runs use project-local SSH" "init ssh warning"
+assert_contains "$ssh_output" "added ssh-dir .limen/ssh to .limen/config" "init ssh config directive"
+assert_contains "$ssh_output" "now selects project-local SSH" "init ssh warning"
 [[ -f "$ssh_project/.limen/ssh/.gitignore" ]] || fail "init ssh gitignore exists"
 assert_contains "$(cat "$ssh_project/.limen/ssh/.gitignore")" "!README.md" "init ssh gitignore content"
+assert_contains "$(cat "$ssh_project/.limen/config")" "ssh-dir .limen/ssh" "init ssh config content"
 
 default_cmd="$(run_dry -- bash -lc true)"
 assert_contains "$default_cmd" "home: hidden behind tmpfs at $home" "default hides home"
@@ -238,7 +240,13 @@ rw ./generated
 PROJECT_CONFIG
 expanded_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
 assert_contains "$expanded_config_cmd" "$generated -> $generated" "expanded project config"
-assert_contains "$expanded_config_cmd" "$project/.limen/ssh -> $home/.ssh" "project ssh auto-detect"
+assert_contains "$expanded_config_cmd" "$xdg_data/limen/ssh -> $home/.ssh" "project ssh dir not implicit"
+cat > "$project/.limen/config" <<'PROJECT_CONFIG'
+rw ./generated
+ssh-dir .limen/ssh
+PROJECT_CONFIG
+explicit_ssh_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
+assert_contains "$explicit_ssh_cmd" "$project/.limen/ssh -> $home/.ssh" "project ssh directive"
 
 cat > "$xdg_config/limen/presets/project-wins" <<'PRESET'
 persist .user

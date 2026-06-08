@@ -1,7 +1,11 @@
 # Project SSH Directory
 
-When this directory exists, limen uses it as the sandbox `~/.ssh` directory if
-no `ssh-dir` directive or `--ssh-dir` option is configured.
+Limen uses this directory as the sandbox `~/.ssh` directory when project config
+or a project preset contains:
+
+```text
+ssh-dir .limen/ssh
+```
 
 Limen creates `known_hosts` and a default `config` here when needed.
 

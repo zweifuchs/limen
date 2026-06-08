@@ -10,8 +10,8 @@ rw ./review-output
 # Home paths are resolved from the real HOME.
 # ro ~/wiki
 
-# If .limen/ssh exists and no ssh-dir is set here or on the CLI, limen uses
-# .limen/ssh automatically and prints a warning.
-#
-# To use a different SSH directory explicitly, uncomment:
+# To use project-local SSH, uncomment:
+# ssh-dir .limen/ssh
+
+# To use a different SSH directory explicitly, use:
 # ssh-dir ~/.local/share/limen/ssh/example-project
