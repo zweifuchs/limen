@@ -143,15 +143,30 @@ persist_cmd="$(run_dry --persist .codex -- codex)"
 assert_contains "$persist_cmd" "$xdg_state/limen/codex/home/.codex -> $home/.codex" "persist path"
 
 mkdir -p "$xdg_config/limen/presets"
+cat > "$xdg_config/limen/config" <<'CONFIG'
+host-root none
+CONFIG
+global_config_cmd="$(run_limen --no-project-config -n -C "$project" -- bash)"
+assert_contains "$global_config_cmd" "host root: none" "global config loaded"
+rm "$xdg_config/limen/config"
+
 cat > "$xdg_config/limen/presets/codex" <<'PRESET'
---persist
-.codex
+persist .codex
 ---
 codex
 PRESET
 preset_cmd="$(run_limen --dry-run -C "$project" -p codex)"
 assert_contains "$preset_cmd" "$xdg_state/limen/codex/home/.codex -> $home/.codex" "preset args"
 assert_contains "$preset_cmd" "codex" "preset command"
+
+cat > "$xdg_config/limen/presets/old" <<'PRESET'
+--persist
+.codex
+PRESET
+if run_limen --dry-run -C "$project" -p old >/dev/null 2>&1; then
+  fail "old preset syntax rejected"
+fi
+ok "old preset syntax rejected"
 
 mkdir -p "$home/.agents/presets"
 cat > "$home/.agents/presets/legacy" <<'PRESET'
@@ -187,5 +202,28 @@ ro ~/.agents/skills
 PROJECT_CONFIG
 skills_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
 assert_contains "$skills_config_cmd" "$home/.agents/skills -> $home/.agents/skills" "agents skills not limen legacy"
+
+rm "$project/.limen"
+mkdir -p "$project/.limen/presets" "$project/.limen/ssh"
+cat > "$project/.limen/config" <<'PROJECT_CONFIG'
+rw ./generated
+PROJECT_CONFIG
+expanded_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
+assert_contains "$expanded_config_cmd" "$generated -> $generated" "expanded project config"
+assert_contains "$expanded_config_cmd" "$project/.limen/ssh -> $home/.ssh" "project ssh auto-detect"
+
+cat > "$xdg_config/limen/presets/project-wins" <<'PRESET'
+persist .user
+---
+bash
+PRESET
+cat > "$project/.limen/presets/project-wins" <<'PRESET'
+persist .project
+---
+codex
+PRESET
+project_preset_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -p project-wins 2>/dev/null)"
+assert_contains "$project_preset_cmd" "$xdg_state/limen/codex/home/.project -> $home/.project" "project preset wins"
+assert_not_contains "$project_preset_cmd" "$home/.user" "user preset shadowed"
 
 printf 'all tests passed\n'

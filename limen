@@ -37,15 +37,18 @@ Options:
                   writable tmpfs scratch.
 
   -p, --preset NAME
-      Load wrapper arguments and an optional default command from:
+      Load limen directives and an optional default command from:
+        PROJECT/.limen/presets/NAME
         ~/.config/limen/presets/NAME
 
-      Presets are defaults. Wrapper options after -p/--preset are still
-      parsed normally and are added after the preset's wrapper options.
-      A command after -- overrides the preset command.
+      Project presets take precedence over user presets. Presets use the same
+      directive syntax as project config. A line containing only --- separates
+      limen directives from the default command, one argument per line.
+      CLI options override preset directives. A command after -- overrides the
+      preset command.
 
       Examples:
-        $PROGRAM -p hermes -b ~/tmp ~/wiki
+        $PROGRAM -p hermes -b ~/tmp
         $PROGRAM -p hermes -b ~/tmp ~/wiki -- hermes --some-flag
 
   --agent NAME
@@ -138,6 +141,8 @@ Options:
   --ssh-dir DIR
       Override shared agent SSH directory mounted as ~/.ssh.
       Default: ~/.local/share/limen/ssh
+      If PROJECT/.limen/ssh exists and no ssh-dir is configured, it is used
+      with a warning.
 
   --net
       Enable network access.
@@ -151,7 +156,7 @@ Options:
       intentionally need access to the host's SSH keys and known_hosts.
 
   --no-project-config
-      Do not load .limen from the project directory.
+      Do not load .limen project config, project presets, or project SSH.
 
   --yes-project-config
       Accept non-dangerous .limen binds without an interactive prompt.
@@ -196,6 +201,9 @@ Environment:
       Any other value enables network.
 
 Layouts outside sandbox:
+  PROJECT/.limen
+  PROJECT/.limen/{config,presets,ssh}/
+  ~/.config/limen/config
   ~/.config/limen/presets/
   ~/.local/share/limen/ssh/
   ~/.local/share/limen/tools/
@@ -323,15 +331,6 @@ has_persist_path() {
   return 1
 }
 
-trim_preset_line() {
-  local line="$1"
-
-  line="${line%%#*}"
-  line="${line#"${line%%[![:space:]]*}"}"
-  line="${line%"${line##*[![:space:]]}"}"
-  printf '%s\n' "$line"
-}
-
 trim_line() {
   local line="$1"
 
@@ -340,18 +339,14 @@ trim_line() {
   printf '%s\n' "$line"
 }
 
-expand_preset_arg() {
-  case "$1" in
-    \~/*)
-      printf '%s\n' "$HOME/${1#\~/}"
-      ;;
-    *)
-      printf '%s\n' "$1"
-      ;;
-  esac
+strip_config_line() {
+  local line="$1"
+
+  line="${line%%#*}"
+  trim_line "$line"
 }
 
-expand_project_config_path() {
+expand_config_path() {
   case "$1" in
     \~)
       printf '%s\n' "$REAL_HOME"
@@ -544,13 +539,26 @@ print_dry_run() {
   else
     printf '  home: %s\n' "$HOME_MODE"
   fi
+  if [[ -n "$PRESET_FILE" ]]; then
+    printf '  preset: %s %s\n' "$PRESET_SOURCE" "$PRESET_FILE"
+  fi
   printf '\n'
 
   printf 'SSH:\n'
   if [[ "$REAL_SSH" == "1" ]]; then
     printf '  read-only real host keys: %s -> %s\n' "$REAL_HOME/.ssh" "$REAL_HOME/.ssh"
   else
-    printf '  writable agent keys: %s -> %s\n' "$SSH_DIR" "$REAL_HOME/.ssh"
+    case "$SSH_DIR_SOURCE" in
+      project)
+        printf '  writable project keys: %s -> %s\n' "$SSH_DIR" "$REAL_HOME/.ssh"
+        ;;
+      configured)
+        printf '  writable configured keys: %s -> %s\n' "$SSH_DIR" "$REAL_HOME/.ssh"
+        ;;
+      *)
+        printf '  writable shared keys: %s -> %s\n' "$SSH_DIR" "$REAL_HOME/.ssh"
+        ;;
+    esac
   fi
   printf '\n'
 
@@ -688,24 +696,109 @@ print_project_config_binds() {
   fi
 }
 
-load_project_config() {
-  local file="$PROJECT/.limen"
+parse_limen_file() {
+  local file="$1"
+  local kind="$2"
+  local allow_command="$3"
+  local -n out_args="$4"
+  local -n out_cmd="$5"
   local file_mode
   local mode
   local rest
   local line
-  local path
   local resolved
+  local value
+  local in_command=0
+
+  [[ -f "$file" && ! -L "$file" ]] || die "$kind must be a regular file: $file"
+  file_mode="$(stat -c '%a' "$file")"
+  (( (8#$file_mode & 022) == 0 )) || die "$kind must not be group/world-writable: $file"
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$(strip_config_line "$line")"
+    [[ -n "$line" ]] || continue
+
+    if [[ "$line" == "---" ]]; then
+      [[ "$allow_command" == "1" ]] || die "$kind cannot define a command: $file"
+      in_command=1
+      continue
+    fi
+
+    if [[ "$in_command" == "1" ]]; then
+      out_cmd+=("$line")
+      continue
+    fi
+
+    if [[ "$line" == --* || "$line" == -* ]]; then
+      die "$kind uses removed argv-style syntax: $line; use directive syntax such as 'persist PATH'"
+    fi
+
+    mode="${line%%[[:space:]]*}"
+    rest="${line#"$mode"}"
+    value="$(trim_line "$rest")"
+
+    case "$mode" in
+      ro|rw|ssh-dir|agent-tools-dir)
+        [[ -n "$value" ]] || die "$kind entry requires a path: $line"
+        resolved="$(realpath_m "$(expand_config_path "$value")")"
+        if [[ "$mode" == "ssh-dir" ]]; then
+          [[ "$resolved" != "/" ]] || die "$kind ssh-dir cannot be /"
+        elif [[ "$mode" == "agent-tools-dir" ]]; then
+          [[ "$resolved" != "/" ]] || die "$kind agent-tools-dir cannot be /"
+        else
+          [[ -d "$resolved" ]] || die "$kind bind source is not a directory: $resolved"
+        fi
+        case "$mode" in
+          ro)
+            out_args+=(--ro "$resolved")
+            ;;
+          rw)
+            out_args+=(--rw "$resolved")
+            ;;
+          ssh-dir)
+            out_args+=(--ssh-dir "$resolved")
+            ;;
+          agent-tools-dir)
+            out_args+=(--agent-tools-dir "$resolved")
+            ;;
+        esac
+        ;;
+      persist|profile|agent|cwd|home|host-root|agent-tools|cwd-alias)
+        [[ -n "$value" ]] || die "$kind entry requires a value: $line"
+        out_args+=("--$mode" "$value")
+        ;;
+      workspace|real-ssh|no-host-root)
+        [[ -z "$value" ]] || die "$kind entry does not take a value: $line"
+        out_args+=("--$mode")
+        ;;
+      net)
+        case "$value" in
+          on|yes|true|1)
+            out_args+=(--net)
+            ;;
+          off|no|false|0)
+            out_args+=(--no-net)
+            ;;
+          *)
+            die "$kind net must be one of: on, off"
+            ;;
+        esac
+        ;;
+      *)
+        die "$kind unknown directive: $line"
+        ;;
+    esac
+  done < "$file"
+}
+
+check_project_config_binds() {
+  local args_ref=("$@")
+  local i=0
+  local path
   local dangerous
   local has_dangerous=0
+  local mode
 
-  [[ "$PROJECT_CONFIG_MODE" != "off" ]] || return 0
-  [[ -e "$file" ]] || return 0
-  [[ -f "$file" && ! -L "$file" ]] || die ".limen must be a regular file: $file"
-  file_mode="$(stat -c '%a' "$file")"
-  (( (8#$file_mode & 022) == 0 )) || die ".limen must not be group/world-writable: $file"
-
-  PROJECT_CONFIG_DIR="$PROJECT"
   PROJECT_CONFIG_RO_BINDS=()
   PROJECT_CONFIG_RW_BINDS=()
   PROJECT_CONFIG_RO_DANGEROUS=()
@@ -713,57 +806,45 @@ load_project_config() {
   PROJECT_CONFIG_SSH_DIR=""
   PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
 
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%%#*}"
-    line="$(trim_line "$line")"
-    [[ -n "$line" ]] || continue
-
-    mode="${line%%[[:space:]]*}"
-    rest="${line#"$mode"}"
-    path="$(trim_line "$rest")"
-    [[ -n "$path" ]] || die ".limen entry requires a path: $line"
-
+  while [[ "$i" -lt "${#args_ref[@]}" ]]; do
+    mode="${args_ref[$i]}"
     case "$mode" in
-      ro|rw|ssh-dir)
+      --ro|--rw|--ssh-dir)
+        path="${args_ref[$((i + 1))]}"
+        ((i += 2))
         ;;
       *)
-        die ".limen only supports 'ro PATH', 'rw PATH', and 'ssh-dir PATH': $line"
+        ((i += 1))
+        continue
         ;;
     esac
 
-    resolved="$(realpath_m "$(expand_project_config_path "$path")")"
-    if [[ "$mode" == "ssh-dir" ]]; then
-      [[ "$resolved" != "/" ]] || die ".limen ssh-dir cannot be /"
-    else
-      [[ -d "$resolved" ]] || die ".limen bind source is not a directory: $resolved"
-    fi
-
     dangerous=0
-    if [[ "$mode" == "ssh-dir" ]]; then
-      if ! path_is_or_under "$resolved" "$DEFAULT_SSH_DIR"; then
+    if [[ "$mode" == "--ssh-dir" ]]; then
+      if ! path_is_or_under "$path" "$DEFAULT_SSH_DIR"; then
         dangerous=1
         has_dangerous=1
       fi
-    elif is_dangerous_project_bind "$resolved"; then
+    elif is_dangerous_project_bind "$path"; then
       dangerous=1
       has_dangerous=1
     fi
 
     case "$mode" in
-      ssh-dir)
-        PROJECT_CONFIG_SSH_DIR="$resolved"
+      --ssh-dir)
+        PROJECT_CONFIG_SSH_DIR="$path"
         PROJECT_CONFIG_SSH_DIR_DANGEROUS="$dangerous"
         ;;
-      ro)
-        PROJECT_CONFIG_RO_BINDS+=("$resolved")
+      --ro)
+        PROJECT_CONFIG_RO_BINDS+=("$path")
         PROJECT_CONFIG_RO_DANGEROUS+=("$dangerous")
         ;;
-      rw)
-        PROJECT_CONFIG_RW_BINDS+=("$resolved")
+      --rw)
+        PROJECT_CONFIG_RW_BINDS+=("$path")
         PROJECT_CONFIG_RW_DANGEROUS+=("$dangerous")
         ;;
     esac
-  done < "$file"
+  done
 
   [[ -n "$PROJECT_CONFIG_SSH_DIR" || "${#PROJECT_CONFIG_RO_BINDS[@]}" -gt 0 || "${#PROJECT_CONFIG_RW_BINDS[@]}" -gt 0 ]] || return 0
 
@@ -782,51 +863,37 @@ load_project_config() {
       || die ".limen binds were not accepted"
   fi
 
-  EXTRA_RO_BINDS+=("${PROJECT_CONFIG_RO_BINDS[@]}")
-  EXTRA_BINDS+=("${PROJECT_CONFIG_RW_BINDS[@]}")
-  if [[ -n "$PROJECT_CONFIG_SSH_DIR" ]]; then
-    SSH_DIR="$PROJECT_CONFIG_SSH_DIR"
-  fi
 }
 
 load_preset() {
   local name="$1"
-  local file="$PRESET_DIR/$name"
-  local in_command=0
-  local line
+  local project_file=""
+  local user_file="$PRESET_DIR/$name"
+  local file=""
 
-  [[ -f "$file" ]] || die "preset not found: $file"
+  if [[ -n "$PROJECT_PRESET_DIR" ]]; then
+    project_file="$PROJECT_PRESET_DIR/$name"
+    if [[ -f "$project_file" ]]; then
+      file="$project_file"
+      PRESET_SOURCE="project"
+    fi
+  fi
+
+  if [[ -z "$file" && -f "$user_file" ]]; then
+    file="$user_file"
+    PRESET_SOURCE="user"
+  fi
+
+  [[ -n "$file" ]] || die "preset not found: $project_file or $user_file"
 
   PRESET_ARGS=()
   PRESET_CMD=()
-
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="$(trim_preset_line "$line")"
-    [[ -n "$line" ]] || continue
-
-    if [[ "$line" == "---" ]]; then
-      in_command=1
-      continue
-    fi
-
-    line="$(expand_preset_arg "$line")"
-    if [[ "$in_command" == "1" ]]; then
-      PRESET_CMD+=("$line")
-    else
-      PRESET_ARGS+=("$line")
-    fi
-  done < "$file"
+  PRESET_FILE="$file"
+  parse_limen_file "$file" "preset" 1 PRESET_ARGS PRESET_CMD
 }
 
-expand_presets() {
+pre_scan_args() {
   local original_args=("$@")
-  local cleaned_args=()
-  local user_wrapper_args=()
-  local user_cmd=()
-  local expanded_args=()
-  local preset_name=""
-  local saw_preset=0
-  local saw_explicit_command=0
   local i=0
   local arg
 
@@ -834,8 +901,66 @@ expand_presets() {
     arg="${original_args[$i]}"
 
     if [[ "$arg" == "--" ]]; then
+      break
+    fi
+
+    case "$arg" in
+      -C|--project)
+        ((i += 1))
+        [[ "$i" -lt "${#original_args[@]}" ]] || die "$arg requires a directory"
+        PROJECT="${original_args[$i]}"
+        ((i += 1))
+        ;;
+      -h|--help)
+        SAW_HELP=1
+        ((i += 1))
+        ;;
+      -p|--preset)
+        [[ "$SAW_PRESET" == "0" ]] || die "only one preset may be specified"
+        ((i += 1))
+        [[ "$i" -lt "${#original_args[@]}" ]] || die "$arg requires a preset name"
+        PRESET_NAME="${original_args[$i]}"
+        [[ -n "$PRESET_NAME" ]] || die "$arg requires a preset name"
+        [[ "$PRESET_NAME" != "--" ]] || die "$arg requires a preset name"
+        [[ "$PRESET_NAME" != */* ]] || die "preset name cannot contain /: $PRESET_NAME"
+        SAW_PRESET=1
+        ((i += 1))
+        ;;
+      --no-project-config)
+        PROJECT_CONFIG_MODE="off"
+        ((i += 1))
+        ;;
+      --yes-project-config)
+        PROJECT_CONFIG_MODE="yes"
+        ((i += 1))
+        ;;
+      --allow-dangerous-project-config)
+        PROJECT_CONFIG_MODE="dangerous"
+        ((i += 1))
+        ;;
+      *)
+        ((i += 1))
+        ;;
+    esac
+  done
+}
+
+split_user_args() {
+  local original_args=("$@")
+  local i=0
+  local arg
+
+  USER_WRAPPER_ARGS=()
+  USER_CMD=()
+  USER_HAS_COMMAND=0
+
+  while [[ "$i" -lt "${#original_args[@]}" ]]; do
+    arg="${original_args[$i]}"
+    if [[ "$arg" == "--" ]]; then
+      USER_HAS_COMMAND=1
+      ((i += 1))
       while [[ "$i" -lt "${#original_args[@]}" ]]; do
-        cleaned_args+=("${original_args[$i]}")
+        USER_CMD+=("${original_args[$i]}")
         ((i += 1))
       done
       break
@@ -843,48 +968,70 @@ expand_presets() {
 
     case "$arg" in
       -p|--preset)
-        [[ "$saw_preset" == "0" ]] || die "only one preset may be specified"
-        ((i += 1))
-        [[ "$i" -lt "${#original_args[@]}" ]] || die "$arg requires a preset name"
-        preset_name="${original_args[$i]}"
-        [[ -n "$preset_name" ]] || die "$arg requires a preset name"
-        [[ "$preset_name" != "--" ]] || die "$arg requires a preset name"
-        [[ "$preset_name" != */* ]] || die "preset name cannot contain /: $preset_name"
-        saw_preset=1
-        ((i += 1))
+        ((i += 2))
         ;;
       *)
-        cleaned_args+=("$arg")
+        USER_WRAPPER_ARGS+=("$arg")
         ((i += 1))
         ;;
     esac
   done
+}
 
-  [[ "$saw_preset" == "1" ]] || return 0
+discover_project_config() {
+  local entry="$PROJECT/.limen"
 
-  load_preset "$preset_name"
-  PRESET_EXPANDED=1
+  PROJECT_CONFIG_FILE=""
+  PROJECT_LIMEN_DIR=""
+  PROJECT_PRESET_DIR=""
 
-  i=0
-  while [[ "$i" -lt "${#cleaned_args[@]}" ]]; do
-    arg="${cleaned_args[$i]}"
-    if [[ "$arg" == "--" ]]; then
-      saw_explicit_command=1
-      ((i += 1))
-      while [[ "$i" -lt "${#cleaned_args[@]}" ]]; do
-        user_cmd+=("${cleaned_args[$i]}")
-        ((i += 1))
-      done
-      break
+  [[ "$PROJECT_CONFIG_MODE" != "off" ]] || return 0
+  [[ -e "$entry" ]] || return 0
+
+  if [[ -f "$entry" && ! -L "$entry" ]]; then
+    PROJECT_CONFIG_FILE="$entry"
+    PROJECT_CONFIG_DIR="$PROJECT"
+  elif [[ -d "$entry" ]]; then
+    PROJECT_LIMEN_DIR="$entry"
+    PROJECT_PRESET_DIR="$entry/presets"
+    PROJECT_CONFIG_DIR="$entry"
+    if [[ -e "$entry/config" ]]; then
+      PROJECT_CONFIG_FILE="$entry/config"
     fi
+  else
+    die ".limen must be a regular file or directory: $entry"
+  fi
+}
 
-    user_wrapper_args+=("$arg")
-    ((i += 1))
-  done
+expand_config_inputs() {
+  local expanded_args=()
+  local global_config="$LIMEN_CONFIG_HOME/config"
 
-  expanded_args=("${PRESET_ARGS[@]}" "${user_wrapper_args[@]}")
-  if [[ "$saw_explicit_command" == "1" ]]; then
-    expanded_args+=(-- "${user_cmd[@]}")
+  GLOBAL_CONFIG_ARGS=()
+  PROJECT_CONFIG_ARGS=()
+  PRESET_ARGS=()
+  PRESET_CMD=()
+  EXPANDED_ARGV=()
+
+  if [[ -f "$global_config" ]]; then
+    parse_limen_file "$global_config" "global config" 0 GLOBAL_CONFIG_ARGS EMPTY_CMD
+  fi
+
+  if [[ -n "$PROJECT_CONFIG_FILE" ]]; then
+    parse_limen_file "$PROJECT_CONFIG_FILE" "project config" 0 PROJECT_CONFIG_ARGS EMPTY_CMD
+    check_project_config_binds "${PROJECT_CONFIG_ARGS[@]}"
+  fi
+
+  if [[ "$SAW_PRESET" == "1" ]]; then
+    load_preset "$PRESET_NAME"
+    if [[ "$PRESET_SOURCE" == "project" ]]; then
+      check_project_config_binds "${PRESET_ARGS[@]}"
+    fi
+  fi
+
+  expanded_args=("${GLOBAL_CONFIG_ARGS[@]}" "${PROJECT_CONFIG_ARGS[@]}" "${PRESET_ARGS[@]}" "${USER_WRAPPER_ARGS[@]}")
+  if [[ "$USER_HAS_COMMAND" == "1" ]]; then
+    expanded_args+=(-- "${USER_CMD[@]}")
   elif [[ "${#PRESET_CMD[@]}" -gt 0 ]]; then
     expanded_args+=(-- "${PRESET_CMD[@]}")
   fi
@@ -921,7 +1068,18 @@ CMD=()
 PRESET_ARGS=()
 PRESET_CMD=()
 EXPANDED_ARGV=()
-PRESET_EXPANDED=0
+GLOBAL_CONFIG_ARGS=()
+PROJECT_CONFIG_ARGS=()
+# shellcheck disable=SC2034 # used through nameref by parse_limen_file
+EMPTY_CMD=()
+USER_WRAPPER_ARGS=()
+USER_CMD=()
+USER_HAS_COMMAND=0
+PRESET_NAME=""
+PRESET_FILE=""
+PRESET_SOURCE=""
+SAW_PRESET=0
+SAW_HELP=0
 
 PROFILE="${AGENT_PROFILE:-external}"
 AGENT_NAME="${AGENT_NAME:-}"
@@ -936,6 +1094,8 @@ REAL_SSH=0
 AGENT_TOOLS_MODE="read"
 AGENT_TOOLS_DIR=""
 SSH_DIR=""
+SSH_DIR_EXPLICIT=0
+SSH_DIR_SOURCE="shared"
 DEFAULT_SSH_DIR=""
 PROJECT_CONFIG_MODE="prompt"
 PROJECT_CONFIG_DIR=""
@@ -945,10 +1105,35 @@ PROJECT_CONFIG_RO_DANGEROUS=()
 PROJECT_CONFIG_RW_DANGEROUS=()
 PROJECT_CONFIG_SSH_DIR=""
 PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
+PROJECT_CONFIG_FILE=""
+PROJECT_LIMEN_DIR=""
+PROJECT_PRESET_DIR=""
 DRY_RUN=0
 
-expand_presets "$@"
-if [[ "${PRESET_EXPANDED:-0}" == "1" ]]; then
+ORIGINAL_ARGV=("$@")
+
+pre_scan_args "${ORIGINAL_ARGV[@]}"
+
+PROJECT="$(realpath_m "$PROJECT")"
+LIMEN_CONFIG_HOME="$(realpath_m "$LIMEN_CONFIG_HOME")"
+LIMEN_STATE_HOME="$(realpath_m "$LIMEN_STATE_HOME")"
+LIMEN_DATA_HOME="$(realpath_m "$LIMEN_DATA_HOME")"
+LEGACY_AGENTS_HOME="$(realpath_m "$LEGACY_AGENTS_HOME")"
+PRESET_DIR="$(realpath_m "$PRESET_DIR")"
+AGENT_TOOLS_DIR="$(realpath_m "${AGENT_TOOLS_DIR:-$LIMEN_DATA_HOME/tools}")"
+DEFAULT_SSH_DIR="$(realpath_m "$LIMEN_DATA_HOME/ssh")"
+SSH_DIR="$(realpath_m "${SSH_DIR:-$DEFAULT_SSH_DIR}")"
+
+if [[ ! -d "$PROJECT" ]]; then
+  die "PROJECT is not a directory: $PROJECT"
+fi
+
+if [[ "$SAW_HELP" == "1" ]]; then
+  set -- "${ORIGINAL_ARGV[@]}"
+else
+  discover_project_config
+  split_user_args "${ORIGINAL_ARGV[@]}"
+  expand_config_inputs
   set -- "${EXPANDED_ARGV[@]}"
 fi
 
@@ -1132,6 +1317,8 @@ while [[ $# -gt 0 ]]; do
       shift
       [[ $# -gt 0 ]] || die "--ssh-dir requires a directory"
       SSH_DIR="$1"
+      SSH_DIR_EXPLICIT=1
+      SSH_DIR_SOURCE="configured"
       shift
       ;;
 
@@ -1277,15 +1464,16 @@ if [[ "$AGENT_STATE" == "/" ]]; then
   die "refusing to use / as agent state"
 fi
 
+SSH_DIR="$(realpath_m "$SSH_DIR")"
 if [[ "$SSH_DIR" == "/" ]]; then
   die "refusing to use / as SSH directory"
 fi
 
-load_project_config
-
-SSH_DIR="$(realpath_m "$SSH_DIR")"
-if [[ "$SSH_DIR" == "/" ]]; then
-  die "refusing to use / as SSH directory"
+if [[ "$SSH_DIR_EXPLICIT" == "0" && -n "$PROJECT_LIMEN_DIR" && -d "$PROJECT_LIMEN_DIR/ssh" ]]; then
+  SSH_DIR="$(realpath_m "$PROJECT_LIMEN_DIR/ssh")"
+  SSH_DIR_SOURCE="project"
+  printf '%s: using project-local SSH directory: %s\n' "$PROGRAM" "$SSH_DIR" >&2
+  printf '%s: this may contain credentials; avoid committing private keys\n' "$PROGRAM" >&2
 fi
 
 NET_ARGS=()
