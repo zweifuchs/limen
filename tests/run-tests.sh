@@ -248,6 +248,19 @@ PROJECT_CONFIG
 explicit_ssh_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
 assert_contains "$explicit_ssh_cmd" "$project/.limen/ssh -> $home/.ssh" "project ssh directive"
 
+cat > "$project/.limen/config" <<'PROJECT_CONFIG'
+# Missing bind source should report this file and line.
+rw ./missing-from-project-config
+PROJECT_CONFIG
+if missing_project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"; then
+  fail "missing project config bind rejected"
+fi
+assert_contains "$missing_project_config_cmd" "project config bind source is not an available directory: $project/missing-from-project-config (from $project/.limen/config:2)" "missing project config bind location"
+cat > "$project/.limen/config" <<'PROJECT_CONFIG'
+rw ./generated
+ssh-dir .limen/ssh
+PROJECT_CONFIG
+
 cat > "$xdg_config/limen/presets/project-wins" <<'PRESET'
 persist .user
 ---
@@ -261,5 +274,16 @@ PRESET
 project_preset_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -p project-wins 2>/dev/null)"
 assert_contains "$project_preset_cmd" "$xdg_state/limen/codex/home/.project -> $home/.project" "project preset wins"
 assert_not_contains "$project_preset_cmd" "$home/.user" "user preset shadowed"
+
+cat > "$xdg_config/limen/presets/missing-bind" <<'PRESET'
+# Missing bind source should report this preset and line.
+ro ~/missing-from-user-preset
+---
+bash
+PRESET
+if missing_preset_cmd="$(run_limen --no-project-config --dry-run -C "$project" -p missing-bind 2>&1)"; then
+  fail "missing preset bind rejected"
+fi
+assert_contains "$missing_preset_cmd" "preset bind source is not an available directory: $home/missing-from-user-preset (from $xdg_config/limen/presets/missing-bind:2)" "missing preset bind location"
 
 printf 'all tests passed\n'

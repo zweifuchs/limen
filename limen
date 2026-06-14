@@ -867,6 +867,7 @@ parse_limen_file() {
   local mode
   local rest
   local line
+  local line_no=0
   local resolved
   local value
   local in_command=0
@@ -876,11 +877,12 @@ parse_limen_file() {
   (( (8#$file_mode & 022) == 0 )) || die "$kind must not be group/world-writable: $file"
 
   while IFS= read -r line || [[ -n "$line" ]]; do
+    ((line_no += 1))
     line="$(strip_config_line "$line")"
     [[ -n "$line" ]] || continue
 
     if [[ "$line" == "---" ]]; then
-      [[ "$allow_command" == "1" ]] || die "$kind cannot define a command: $file"
+      [[ "$allow_command" == "1" ]] || die "$kind cannot define a command: $file:$line_no"
       in_command=1
       continue
     fi
@@ -891,7 +893,7 @@ parse_limen_file() {
     fi
 
     if [[ "$line" == --* || "$line" == -* ]]; then
-      die "$kind uses removed argv-style syntax: $line; use directive syntax such as 'persist PATH'"
+      die "$kind uses removed argv-style syntax at $file:$line_no: $line; use directive syntax such as 'persist PATH'"
     fi
 
     mode="${line%%[[:space:]]*}"
@@ -900,14 +902,14 @@ parse_limen_file() {
 
     case "$mode" in
       ro|rw|ssh-dir|agent-tools-dir)
-        [[ -n "$value" ]] || die "$kind entry requires a path: $line"
+        [[ -n "$value" ]] || die "$kind entry requires a path at $file:$line_no: $line"
         resolved="$(realpath_m "$(expand_config_path "$value")")"
         if [[ "$mode" == "ssh-dir" ]]; then
-          [[ "$resolved" != "/" ]] || die "$kind ssh-dir cannot be /"
+          [[ "$resolved" != "/" ]] || die "$kind ssh-dir cannot be / at $file:$line_no"
         elif [[ "$mode" == "agent-tools-dir" ]]; then
-          [[ "$resolved" != "/" ]] || die "$kind agent-tools-dir cannot be /"
+          [[ "$resolved" != "/" ]] || die "$kind agent-tools-dir cannot be / at $file:$line_no"
         else
-          [[ -d "$resolved" ]] || die "$kind bind source is not a directory: $resolved"
+          [[ -d "$resolved" ]] || die "$kind bind source is not an available directory: $resolved (from $file:$line_no)"
         fi
         case "$mode" in
           ro)
@@ -925,11 +927,11 @@ parse_limen_file() {
         esac
         ;;
       persist|profile|agent|cwd|home|host-root|agent-tools|cwd-alias)
-        [[ -n "$value" ]] || die "$kind entry requires a value: $line"
+        [[ -n "$value" ]] || die "$kind entry requires a value at $file:$line_no: $line"
         out_args+=("--$mode" "$value")
         ;;
       workspace|real-ssh|no-host-root)
-        [[ -z "$value" ]] || die "$kind entry does not take a value: $line"
+        [[ -z "$value" ]] || die "$kind entry does not take a value at $file:$line_no: $line"
         out_args+=("--$mode")
         ;;
       net)
@@ -941,12 +943,12 @@ parse_limen_file() {
             out_args+=(--no-net)
             ;;
           *)
-            die "$kind net must be one of: on, off"
+            die "$kind net must be one of: on, off at $file:$line_no"
             ;;
         esac
         ;;
       *)
-        die "$kind unknown directive: $line"
+        die "$kind unknown directive at $file:$line_no: $line"
         ;;
     esac
   done < "$file"
