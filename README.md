@@ -239,6 +239,13 @@ rw ./generated  # writable build output
 Relative paths are resolved from the project directory. Paths starting with
 `~/` are resolved from the real home directory.
 
+`ro` and `rw` bind source directories must already exist. If a bind path from a
+config or preset file is missing, the error includes the source file and line:
+
+```text
+limen: preset bind source is not an available directory: /old/path (from /home/user/.config/limen/presets/pi:3)
+```
+
 Supported directives:
 
 ```text

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Limen Project Setup"
+  short_description: "Create project-local Limen config"
+  default_prompt: "Use $limen-project-setup to analyze this project and propose a .limen/config setup."

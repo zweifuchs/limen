@@ -63,3 +63,6 @@ Config and preset files support comments. Blank lines and lines starting with
 ```text
 rw ./generated  # writable build output
 ```
+
+`ro` and `rw` source directories must already exist. Missing bind paths from
+config or preset files are reported with the source file and line number.
