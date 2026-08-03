@@ -5,8 +5,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIMEN="$ROOT/limen"
 
 tmp="$(mktemp -d)"
+runtime_file=""
 cleanup() {
   rm -rf "$tmp"
+  if [[ -n "$runtime_file" ]]; then
+    rm -f "$runtime_file" "$runtime_file.tmp"
+  fi
 }
 trap cleanup EXIT
 
@@ -78,6 +82,8 @@ help="$(run_limen --help)"
 assert_contains "$help" "Sandbox agent work with bubblewrap." "help renders"
 assert_contains "$help" "/home/user" "help uses generic home example"
 assert_contains "$help" "init [--ssh]" "help includes init"
+assert_contains "$help" "--ro-file FILE..." "help includes read-only files"
+assert_contains "$help" "--rw-file FILE..." "help includes writable files"
 
 init_project="$tmp/init-project"
 mkdir -p "$init_project"
@@ -86,6 +92,7 @@ assert_contains "$init_output" "created .limen/config" "init creates config"
 [[ -f "$init_project/.limen/config" ]] || fail "init config file exists"
 [[ -d "$init_project/.limen/presets" ]] || fail "init presets dir exists"
 [[ ! -e "$init_project/.limen/ssh" ]] || fail "init does not create ssh by default"
+assert_contains "$(cat "$init_project/.limen/config")" "ro-file ~/notes/context.md" "init config documents file binds"
 ok "init keeps ssh unchanged"
 
 migrate_project="$tmp/migrate-project"
@@ -169,6 +176,77 @@ bind_alias_cmd="$(run_dry --rw "$rw_dir" --ro "$ro_dir" -- bash)"
 assert_contains "$bind_alias_cmd" "$rw_dir -> $rw_dir" "writable bind alias"
 assert_contains "$bind_alias_cmd" "$ro_dir -> $ro_dir" "read-only bind alias"
 
+rw_file="$tmp/rw-file"
+rw_file_two="$tmp/rw file two"
+ro_file="$tmp/ro-file"
+ro_file_two="$tmp/ro file two"
+printf 'writable\n' > "$rw_file"
+printf 'also writable\n' > "$rw_file_two"
+printf 'read only\n' > "$ro_file"
+printf 'also read only\n' > "$ro_file_two"
+file_bind_cmd="$(run_dry --rw-file "$rw_file" "$rw_file_two" --ro-file "$ro_file" "$ro_file_two" -- bash)"
+assert_contains "$file_bind_cmd" "Writable host files:" "writable file heading"
+assert_contains "$file_bind_cmd" "$rw_file -> $rw_file" "writable file bind"
+assert_contains "$file_bind_cmd" "$rw_file_two -> $rw_file_two" "multiple writable file binds"
+assert_contains "$file_bind_cmd" "Read-only host files:" "read-only file heading"
+assert_contains "$file_bind_cmd" "$ro_file -> $ro_file" "read-only file bind"
+assert_contains "$file_bind_cmd" "$ro_file_two -> $ro_file_two" "multiple read-only file binds"
+
+if invalid_file_bind_cmd="$(run_dry --rw-file "$rw_dir" -- bash 2>&1)"; then
+  fail "directory rejected as writable file"
+fi
+assert_contains "$invalid_file_bind_cmd" "rw-file source is not a regular file: $rw_dir" "directory rejected as writable file"
+
+missing_file="$tmp/missing-file"
+if missing_file_bind_cmd="$(run_dry --ro-file "$missing_file" -- bash 2>&1)"; then
+  fail "missing read-only file rejected"
+fi
+assert_contains "$missing_file_bind_cmd" "ro-file source is not a regular file: $missing_file" "missing read-only file rejected"
+
+file_symlink="$tmp/file-symlink"
+ln -s "$ro_file" "$file_symlink"
+if symlink_file_bind_cmd="$(run_dry --ro-file "$file_symlink" -- bash 2>&1)"; then
+  fail "symlink file bind rejected"
+fi
+assert_contains "$symlink_file_bind_cmd" "ro-file source must not be a symlink: $file_symlink" "symlink file bind rejected"
+
+if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1; then
+  runtime_file="$(mktemp "$ROOT/.limen-runtime-file.XXXXXX")"
+  printf 'before\n' > "$runtime_file"
+  run_limen --no-project-config -C "$ROOT" --rw-file "$runtime_file" -- \
+    bash -c 'printf "after-direct\n" > "$1"' bash "$runtime_file"
+  [[ "$(cat "$runtime_file")" == "after-direct" ]] || fail "writable file direct update"
+  ok "writable file direct update"
+
+  if run_limen --no-project-config -C "$ROOT" --ro-file "$runtime_file" -- \
+    bash -c 'printf "not-written\n" > "$1"' bash "$runtime_file" >/dev/null 2>&1; then
+    fail "read-only file runtime enforcement"
+  fi
+  [[ "$(cat "$runtime_file")" == "after-direct" ]] || fail "read-only file remained unchanged"
+  ok "read-only file runtime enforcement"
+
+  run_limen --no-project-config -C "$ROOT" --cwd read --rw-file "$runtime_file" -- \
+    bash -c 'printf "writable-exception\n" > "$1"' bash "$runtime_file"
+  [[ "$(cat "$runtime_file")" == "writable-exception" ]] || fail "writable file overrides read-only project"
+  ok "writable file overrides read-only project"
+
+  if run_limen --no-project-config -C "$ROOT" --rw-file "$runtime_file" --ro-file "$runtime_file" -- \
+    bash -c 'printf "not-written\n" > "$1"' bash "$runtime_file" >/dev/null 2>&1; then
+    fail "read-only file wins duplicate file modes"
+  fi
+  [[ "$(cat "$runtime_file")" == "writable-exception" ]] || fail "duplicate file modes left host file unchanged"
+  ok "read-only file wins duplicate file modes"
+
+  if run_limen --no-project-config -C "$ROOT" --rw-file "$runtime_file" -- \
+    bash -c 'printf "replacement\n" > "$1.tmp"; mv "$1.tmp" "$1"' bash "$runtime_file" >/dev/null 2>&1; then
+    fail "writable file atomic replacement rejected"
+  fi
+  [[ "$(cat "$runtime_file")" == "writable-exception" ]] || fail "atomic replacement left bound file unchanged"
+  ok "writable file atomic replacement rejected"
+else
+  ok "file bind runtime checks skipped"
+fi
+
 persist_cmd="$(run_dry --persist .codex -- codex)"
 assert_contains "$persist_cmd" "$xdg_state/limen/codex/home/.codex -> $home/.codex" "persist path"
 
@@ -210,11 +288,34 @@ ok "legacy preset fallback disabled"
 
 generated="$project/generated"
 mkdir -p "$generated"
+project_input="$project/input.txt"
+project_output="$project/output.txt"
+printf 'input\n' > "$project_input"
+printf 'output\n' > "$project_output"
 cat > "$project/.limen" <<'PROJECT_CONFIG'
 rw ./generated
+ro-file ./input.txt
+rw-file ./output.txt
 PROJECT_CONFIG
-project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>/dev/null)"
+project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"
 assert_contains "$project_config_cmd" "$generated -> $generated" "project config bind"
+assert_contains "$project_config_cmd" "Read-only files:" "project config read-only file prompt"
+assert_contains "$project_config_cmd" "$project_input -> $project_input" "project config read-only file"
+assert_contains "$project_config_cmd" "Read-write files:" "project config writable file prompt"
+assert_contains "$project_config_cmd" "$project_output -> $project_output" "project config writable file"
+
+mkdir -p "$home/.ssh"
+sensitive_file="$home/.ssh/id_test"
+printf 'not a real key\n' > "$sensitive_file"
+cat > "$project/.limen" <<'PROJECT_CONFIG'
+ro-file ~/.ssh/id_test
+PROJECT_CONFIG
+if run_limen --yes-project-config --dry-run -C "$project" -- bash >/dev/null 2>&1; then
+  fail "sensitive project file requires dangerous approval"
+fi
+ok "sensitive project file requires dangerous approval"
+dangerous_file_cmd="$(run_limen --allow-dangerous-project-config --dry-run -C "$project" -- bash 2>&1)"
+assert_contains "$dangerous_file_cmd" "$sensitive_file  DANGEROUS" "dangerous project file reported"
 
 legacy_ssh="$home/.agents/ssh/project"
 mkdir -p "$legacy_ssh"
@@ -256,6 +357,24 @@ if missing_project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$p
   fail "missing project config bind rejected"
 fi
 assert_contains "$missing_project_config_cmd" "project config bind source is not an available directory: $project/missing-from-project-config (from $project/.limen/config:2)" "missing project config bind location"
+cat > "$project/.limen/config" <<'PROJECT_CONFIG'
+# Missing file source should report this file and line.
+ro-file ./missing-file-from-project-config
+PROJECT_CONFIG
+if missing_project_file_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"; then
+  fail "missing project config file rejected"
+fi
+assert_contains "$missing_project_file_cmd" "project config file bind source is not an available regular file: $project/missing-file-from-project-config (from $project/.limen/config:2)" "missing project config file location"
+project_file_symlink="$project/input-link.txt"
+ln -s "$project_input" "$project_file_symlink"
+cat > "$project/.limen/config" <<'PROJECT_CONFIG'
+# File bind symlinks should report this file and line.
+ro-file ./input-link.txt
+PROJECT_CONFIG
+if symlink_project_file_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"; then
+  fail "project config file symlink rejected"
+fi
+assert_contains "$symlink_project_file_cmd" "project config file bind source must not be a symlink: $project_file_symlink (from $project/.limen/config:2)" "project config file symlink location"
 cat > "$project/.limen/config" <<'PROJECT_CONFIG'
 rw ./generated
 ssh-dir .limen/ssh

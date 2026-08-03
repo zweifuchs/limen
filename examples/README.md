@@ -64,5 +64,7 @@ Config and preset files support comments. Blank lines and lines starting with
 rw ./generated  # writable build output
 ```
 
-`ro` and `rw` source directories must already exist. Missing bind paths from
-config or preset files are reported with the source file and line number.
+`ro` and `rw` source directories must already exist. Use `ro-file` or `rw-file`
+for an existing regular file; file sources cannot be symlinks. Missing bind
+paths from config or preset files are reported with the source file and line
+number.

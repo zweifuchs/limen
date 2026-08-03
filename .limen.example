@@ -12,6 +12,10 @@
 # rw ./generated
 # rw ~/tmp
 
+# Individual existing regular files to expose at the same sandbox paths.
+# ro-file ~/notes/context.md
+# rw-file ./generated/result.json
+
 # Optional project-specific agent SSH directory.
 # For expanded project layout, use: ssh-dir .limen/ssh
 # ssh-dir ~/.local/share/limen/ssh/my-project

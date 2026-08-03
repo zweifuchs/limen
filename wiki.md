@@ -46,7 +46,8 @@ Limen then mounts selected paths into the hidden HOME. These exceptions include:
 - the selected SSH directory, mounted inside the sandbox as `~/.ssh`;
 - shared tools under `~/.local/share/limen/tools`;
 - paths selected with `--persist`; and
-- directories explicitly added with `--ro` or `--rw`.
+- directories explicitly added with `--ro` or `--rw`; and
+- files explicitly added with `--ro-file` or `--rw-file`.
 
 For example:
 
@@ -55,7 +56,8 @@ limen --ro ~/notes --rw ~/scratch -- codex
 ```
 
 With the default hidden HOME, the agent cannot see unrelated files such as
-`~/Documents` or `~/.aws`. It can read `~/notes`, and it can read and modify the
+`~/Documents` or `~/.aws` unless one is the current project or another explicit
+mount. In this example, it can read `~/notes`, and it can read and modify the
 real host directory `~/scratch`.
 
 Use a dry run to see the resolved HOME mode and all mounted host paths:
@@ -188,7 +190,7 @@ limen --project /path/to/project -- codex
 The `--` delimiter ends Limen's options. Everything after it is the command
 that runs inside the sandbox.
 
-## Adding read-only and writable folders
+## Adding read-only and writable folders or files
 
 Limen calls additional directory mounts “binds.” A bound directory appears
 inside the sandbox at the same absolute path it has on the host.
@@ -251,6 +253,65 @@ Use `--ro`, not `--rw`, for source material that an agent only needs to read.
 Before granting write access, remember that sandbox writes to an `rw` directory
 directly modify the host directory.
 
+### Individual files
+
+Expose a single existing regular file read-only without exposing its entire
+directory:
+
+```sh
+limen --ro-file ~/notes/context.md -- codex
+```
+
+Expose a single file read-write:
+
+```sh
+limen --rw-file ~/results/output.json -- codex
+```
+
+The file appears at the same absolute path inside the sandbox. Several files
+can follow one option, and the options can be repeated:
+
+```sh
+limen \
+  --ro-file ~/notes/context.md ~/notes/rules.md \
+  --rw-file ~/results/output.json \
+  -- codex
+```
+
+File sources must already exist, must be regular files, and cannot be symlinks.
+`ro-file` prevents writes through the sandbox mount. Direct writes through an
+`rw-file` mount update the real host file.
+
+File binds are applied after directory binds. This allows a read-only file
+inside a writable directory, or a writable file inside a read-only directory:
+
+```sh
+limen --rw ~/config --ro-file ~/config/credentials.json -- codex
+limen --ro ~/results --rw-file ~/results/output.json -- codex
+```
+
+If the same file is supplied to both `--rw-file` and `--ro-file`, the read-only
+mount wins.
+
+#### Writable-file limitation
+
+An `rw-file` bind supports programs that open and overwrite the existing file.
+It does not support replacing that file with another file. Programs using an
+atomic-save sequence like this will fail at the final rename:
+
+```text
+write output.json.tmp
+rename output.json.tmp over output.json
+```
+
+This affects tools such as `sed -i` and editors or formatters that use atomic
+saves. For those programs, place the file in a dedicated directory and expose
+that directory with `--rw`:
+
+```sh
+limen --rw ~/results -- codex
+```
+
 ## Configuration files
 
 Frequently used options can be stored as directives in configuration files.
@@ -261,8 +322,8 @@ Limen reads configuration in this order:
 3. the selected preset; and
 4. command-line options.
 
-Later scalar settings override earlier ones. `ro`, `rw`, and `persist` entries
-are additive.
+Later scalar settings override earlier ones. Directory binds, file binds, and
+`persist` entries are additive.
 
 Configuration uses directive syntax, not command-line option syntax:
 
@@ -278,6 +339,8 @@ ro ~/notes
 ro ~/reference
 rw ./generated
 rw ~/scratch
+ro-file ~/notes/context.md
+rw-file ./generated/result.json
 persist .codex
 ```
 
@@ -312,7 +375,8 @@ directory read-write.
 
 Config and preset files must be regular files, cannot be symlinks, and cannot
 be group- or world-writable. Directories used by `ro` and `rw` must exist before
-Limen starts.
+Limen starts. Sources used by `ro-file` and `rw-file` must be existing regular
+files and cannot be symlinks.
 
 ### Project configuration
 
@@ -333,9 +397,9 @@ This creates:
 A project may instead use a single `.limen` file. Running `limen init` migrates
 that file to `.limen/config`.
 
-Project-local `ro`, `rw`, and `ssh-dir` entries are shown for confirmation
-before they are applied. Non-dangerous paths can be accepted non-interactively
-with:
+Project-local `ro`, `rw`, `ro-file`, `rw-file`, and `ssh-dir` entries are shown
+for confirmation before they are applied. Non-dangerous paths can be accepted
+non-interactively with:
 
 ```sh
 limen --yes-project-config -- codex
@@ -403,8 +467,8 @@ Replace the preset's default command:
 limen --preset review -- bash
 ```
 
-Project-preset `ro`, `rw`, and `ssh-dir` entries receive the same confirmation
-and dangerous-path checks as project configuration.
+Project-preset directory binds, file binds, and `ssh-dir` entries receive the
+same confirmation and dangerous-path checks as project configuration.
 
 ## Persistent agent state
 

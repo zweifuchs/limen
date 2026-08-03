@@ -71,6 +71,18 @@ Give it one extra read-only directory:
 limen --ro ~/notes -- codex
 ```
 
+Expose individual existing files without mounting their entire directories:
+
+```sh
+limen --ro-file ~/notes/context.md -- codex
+limen --rw-file ./generated/result.json -- codex
+```
+
+File binds appear at the same paths inside the sandbox. A writable file bind
+supports direct updates to the host file. Programs that save by renaming a
+temporary file over the original may fail; give those programs a dedicated
+writable directory with `--rw` instead.
+
 Make the project read-only:
 
 ```sh
@@ -242,6 +254,8 @@ agent-tools read
 
 ro ~/wiki
 rw ./generated
+ro-file ~/notes/context.md
+rw-file ./generated/result.json
 persist .codex
 ssh-dir .limen/ssh
 ```
@@ -258,8 +272,10 @@ Relative paths are resolved from the project directory. Paths starting with
 Config and preset paths must be regular files rather than symlinks, and they
 must not be group- or world-writable.
 
-`ro` and `rw` bind source directories must already exist. If a bind path from a
-config or preset file is missing, the error includes the source file and line:
+`ro` and `rw` bind source directories must already exist. `ro-file` and
+`rw-file` sources must be existing regular files and cannot be symlinks. If a
+bind path from a config or preset file is missing, the error includes the source
+file and line:
 
 ```text
 limen: preset bind source is not an available directory: /old/path (from /home/user/.config/limen/presets/pi:3)
@@ -283,6 +299,8 @@ no-host-root
 
 ro DIR
 rw DIR
+ro-file FILE
+rw-file FILE
 persist HOME_RELATIVE_PATH
 ssh-dir DIR
 ```
@@ -297,8 +315,10 @@ CLI options
 ```
 
 Later layers override earlier scalar settings such as `profile`, `home`,
-`host-root`, `agent-tools`, and `ssh-dir`. Bind and persist directives are
-additive.
+`host-root`, `agent-tools`, and `ssh-dir`. Directory binds, file binds, and
+persist directives are additive. File binds are applied after directory binds,
+so a file bind can narrow or widen access to that exact file inside a bound
+directory. If the same file is listed both ways, read-only wins.
 
 ## Project Config
 
@@ -337,13 +357,14 @@ That creates `.limen/ssh/README.md` and `.limen/ssh/.gitignore`. Because
 limen runs in that project use project-local SSH instead of the shared SSH
 directory.
 
-Before applying project-local `ro`, `rw`, or `ssh-dir` directives from project
-config or a project preset, the wrapper prints the resolved paths and asks for
-confirmation. Project-local settings without any of those directives do not
-trigger a prompt. Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`,
-`~/.aws`, `~/.config/gh`, `~/.kube`, Limen config/state/data directories,
-legacy Limen state, preset, tool, and SSH directories under `~/.agents`,
-`/etc`, and `/usr/local/bin` are marked dangerous and require typing `allow`.
+Before applying project-local `ro`, `rw`, `ro-file`, `rw-file`, or `ssh-dir`
+directives from project config or a project preset, the wrapper prints the
+resolved paths and asks for confirmation. Project-local settings without any
+of those directives do not trigger a prompt. Sensitive locations such as `/`,
+`~`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.kube`, Limen
+config/state/data directories, legacy Limen state, preset, tool, and SSH
+directories under `~/.agents`, `/etc`, and `/usr/local/bin` are marked dangerous
+and require typing `allow`.
 
 Useful flags:
 

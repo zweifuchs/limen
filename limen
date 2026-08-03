@@ -103,6 +103,15 @@ Options:
       May be repeated.
       Supports shell brace expansion.
 
+  --rw-file FILE...
+      Bind one or more existing regular files read-write at the same paths.
+      May be repeated. Direct writes affect the host files, but atomic
+      replacement by renaming a temporary file over a bound file may fail.
+
+  --ro-file FILE...
+      Bind one or more existing regular files read-only at the same paths.
+      May be repeated.
+
   --persist HOME_RELATIVE_PATH
       Persist one home-relative directory without exposing the rest of HOME.
       May be repeated.
@@ -262,6 +271,9 @@ Examples:
 
   $PROGRAM -b ~/{wiki,coach} -- codex
       Start an external harness with only wiki/coach writable from HOME.
+
+  $PROGRAM --ro-file ~/notes/context.md --rw-file ./result.json -- codex
+      Expose individual existing files without mounting their directories.
 
   $PROGRAM --persist .config/hermes-agent -- hermes-agent
       Persist a specific HOME config directory for Hermes.
@@ -582,6 +594,9 @@ print_dry_run() {
     "${AGENT_TOOLS_BIND_ARGS[@]}" \
     "${BIND_ARGS[@]}"
 
+  print_bind_entries "Writable host files" rw \
+    "${FILE_BIND_ARGS[@]}"
+
   print_bind_entries "Read-only host paths" ro \
     "${HOST_ROOT_BIND_ARGS[@]}" \
     "${HOME_MOUNT_ARGS[@]}" \
@@ -589,6 +604,9 @@ print_dry_run() {
     "${SSH_BIND_ARGS[@]}" \
     "${AGENT_TOOLS_BIND_ARGS[@]}" \
     "${BIND_ARGS[@]}"
+
+  print_bind_entries "Read-only host files" ro \
+    "${FILE_BIND_ARGS[@]}"
 
   printf 'Writable scratch:\n'
   printf '  /tmp\n'
@@ -675,6 +693,10 @@ write_init_config() {
 
 # Read-write project directories to expose inside the sandbox.
 # rw ./generated
+
+# Expose individual existing regular files at the same sandbox paths.
+# ro-file ~/notes/context.md
+# rw-file ./generated/result.json
 
 # Uncomment to use a specific SSH directory.
 # ssh-dir ~/.local/share/limen/ssh/my-project
@@ -855,6 +877,36 @@ print_project_config_binds() {
     done
     printf '\n' >&2
   fi
+
+  if [[ "${#PROJECT_CONFIG_RO_FILES[@]}" -gt 0 ]]; then
+    printf 'Read-only files:\n' >&2
+    for i in "${!PROJECT_CONFIG_RO_FILES[@]}"; do
+      printf '  %s' "${PROJECT_CONFIG_RO_FILES[$i]}" >&2
+      if [[ "${PROJECT_CONFIG_RO_FILE_DANGEROUS[$i]}" == "1" ]]; then
+        printf '  ' >&2
+        tty_red >&2
+        printf 'DANGEROUS' >&2
+        tty_reset >&2
+      fi
+      printf '\n' >&2
+    done
+    printf '\n' >&2
+  fi
+
+  if [[ "${#PROJECT_CONFIG_RW_FILES[@]}" -gt 0 ]]; then
+    printf 'Read-write files:\n' >&2
+    for i in "${!PROJECT_CONFIG_RW_FILES[@]}"; do
+      printf '  %s' "${PROJECT_CONFIG_RW_FILES[$i]}" >&2
+      if [[ "${PROJECT_CONFIG_RW_FILE_DANGEROUS[$i]}" == "1" ]]; then
+        printf '  ' >&2
+        tty_red >&2
+        printf 'DANGEROUS' >&2
+        tty_reset >&2
+      fi
+      printf '\n' >&2
+    done
+    printf '\n' >&2
+  fi
 }
 
 parse_limen_file() {
@@ -868,6 +920,7 @@ parse_limen_file() {
   local rest
   local line
   local line_no=0
+  local expanded
   local resolved
   local value
   local in_command=0
@@ -926,6 +979,14 @@ parse_limen_file() {
             ;;
         esac
         ;;
+      ro-file|rw-file)
+        [[ -n "$value" ]] || die "$kind entry requires a file at $file:$line_no: $line"
+        expanded="$(realpath_ms "$(expand_config_path "$value")")"
+        [[ ! -L "$expanded" ]] || die "$kind file bind source must not be a symlink: $expanded (from $file:$line_no)"
+        resolved="$(realpath_m "$expanded")"
+        [[ -f "$resolved" ]] || die "$kind file bind source is not an available regular file: $resolved (from $file:$line_no)"
+        out_args+=("--$mode" "$resolved")
+        ;;
       persist|profile|agent|cwd|home|host-root|agent-tools|cwd-alias)
         [[ -n "$value" ]] || die "$kind entry requires a value at $file:$line_no: $line"
         out_args+=("--$mode" "$value")
@@ -966,13 +1027,17 @@ check_project_config_binds() {
   PROJECT_CONFIG_RW_BINDS=()
   PROJECT_CONFIG_RO_DANGEROUS=()
   PROJECT_CONFIG_RW_DANGEROUS=()
+  PROJECT_CONFIG_RO_FILES=()
+  PROJECT_CONFIG_RW_FILES=()
+  PROJECT_CONFIG_RO_FILE_DANGEROUS=()
+  PROJECT_CONFIG_RW_FILE_DANGEROUS=()
   PROJECT_CONFIG_SSH_DIR=""
   PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
 
   while [[ "$i" -lt "${#args_ref[@]}" ]]; do
     mode="${args_ref[$i]}"
     case "$mode" in
-      --ro|--rw|--ssh-dir)
+      --ro|--rw|--ro-file|--rw-file|--ssh-dir)
         path="${args_ref[$((i + 1))]}"
         ((i += 2))
         ;;
@@ -1006,10 +1071,22 @@ check_project_config_binds() {
         PROJECT_CONFIG_RW_BINDS+=("$path")
         PROJECT_CONFIG_RW_DANGEROUS+=("$dangerous")
         ;;
+      --ro-file)
+        PROJECT_CONFIG_RO_FILES+=("$path")
+        PROJECT_CONFIG_RO_FILE_DANGEROUS+=("$dangerous")
+        ;;
+      --rw-file)
+        PROJECT_CONFIG_RW_FILES+=("$path")
+        PROJECT_CONFIG_RW_FILE_DANGEROUS+=("$dangerous")
+        ;;
     esac
   done
 
-  [[ -n "$PROJECT_CONFIG_SSH_DIR" || "${#PROJECT_CONFIG_RO_BINDS[@]}" -gt 0 || "${#PROJECT_CONFIG_RW_BINDS[@]}" -gt 0 ]] || return 0
+  [[ -n "$PROJECT_CONFIG_SSH_DIR" ||
+    "${#PROJECT_CONFIG_RO_BINDS[@]}" -gt 0 ||
+    "${#PROJECT_CONFIG_RW_BINDS[@]}" -gt 0 ||
+    "${#PROJECT_CONFIG_RO_FILES[@]}" -gt 0 ||
+    "${#PROJECT_CONFIG_RW_FILES[@]}" -gt 0 ]] || return 0
 
   print_project_config_binds
 
@@ -1207,7 +1284,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|-b|--bind|--rw|-r|--ro-bind|--ro|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|-b|--bind|--rw|-r|--ro-bind|--ro|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1228,6 +1305,8 @@ PRESET_DIR="$LIMEN_CONFIG_HOME/presets"
 
 EXTRA_BINDS=()
 EXTRA_RO_BINDS=()
+EXTRA_RW_FILES=()
+EXTRA_RO_FILES=()
 PERSIST_PATHS=()
 CMD=()
 PRESET_ARGS=()
@@ -1268,6 +1347,10 @@ PROJECT_CONFIG_RO_BINDS=()
 PROJECT_CONFIG_RW_BINDS=()
 PROJECT_CONFIG_RO_DANGEROUS=()
 PROJECT_CONFIG_RW_DANGEROUS=()
+PROJECT_CONFIG_RO_FILES=()
+PROJECT_CONFIG_RW_FILES=()
+PROJECT_CONFIG_RO_FILE_DANGEROUS=()
+PROJECT_CONFIG_RW_FILE_DANGEROUS=()
 PROJECT_CONFIG_SSH_DIR=""
 PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
 PROJECT_CONFIG_FILE=""
@@ -1419,6 +1502,56 @@ while [[ $# -gt 0 ]]; do
       done
 
       [[ "$got_ro_bind" == "1" ]] || die "$ro_bind_option requires at least one path"
+      ;;
+
+    --rw-file)
+      shift
+      [[ $# -gt 0 ]] || die "--rw-file requires at least one path"
+
+      got_rw_file=0
+      while [[ $# -gt 0 ]]; do
+        if is_wrapper_option "$1"; then
+          break
+        fi
+
+        case "$1" in
+          -*)
+            die "unknown option while parsing --rw-file: $1"
+            ;;
+          *)
+            EXTRA_RW_FILES+=("$1")
+            got_rw_file=1
+            shift
+            ;;
+        esac
+      done
+
+      [[ "$got_rw_file" == "1" ]] || die "--rw-file requires at least one path"
+      ;;
+
+    --ro-file)
+      shift
+      [[ $# -gt 0 ]] || die "--ro-file requires at least one path"
+
+      got_ro_file=0
+      while [[ $# -gt 0 ]]; do
+        if is_wrapper_option "$1"; then
+          break
+        fi
+
+        case "$1" in
+          -*)
+            die "unknown option while parsing --ro-file: $1"
+            ;;
+          *)
+            EXTRA_RO_FILES+=("$1")
+            got_ro_file=1
+            shift
+            ;;
+        esac
+      done
+
+      [[ "$got_ro_file" == "1" ]] || die "--ro-file requires at least one path"
       ;;
 
     --persist)
@@ -1673,6 +1806,7 @@ case "$HOME_MODE" in
 esac
 
 BIND_ARGS=()
+FILE_BIND_ARGS=()
 
 add_rw_bind() {
   local src
@@ -1696,6 +1830,31 @@ add_ro_bind() {
     BIND_ARGS+=(--dir "$src")
   fi
   BIND_ARGS+=(--ro-bind "$src" "$src")
+}
+
+add_file_bind() {
+  local mode="$1"
+  local input="$2"
+  local op
+  local src
+
+  case "$mode" in
+    rw)
+      op="--bind"
+      ;;
+    ro)
+      op="--ro-bind"
+      ;;
+    *)
+      die "internal error: invalid file bind mode: $mode"
+      ;;
+  esac
+
+  [[ ! -L "$input" ]] || die "${mode}-file source must not be a symlink: $input"
+  src="$(resolve_bind_path "$input")"
+  [[ -f "$src" ]] || die "${mode}-file source is not a regular file: $src"
+
+  FILE_BIND_ARGS+=("$op" "$src" "$src")
 }
 
 add_persist_bind() {
@@ -1766,6 +1925,14 @@ done
 
 for path in "${EXTRA_RO_BINDS[@]}"; do
   add_ro_bind "$path"
+done
+
+for path in "${EXTRA_RW_FILES[@]}"; do
+  add_file_bind rw "$path"
+done
+
+for path in "${EXTRA_RO_FILES[@]}"; do
+  add_file_bind ro "$path"
 done
 
 for path in "${PERSIST_PATHS[@]}"; do
@@ -1856,6 +2023,7 @@ BWRAP_CMD=(
   "${SSH_BIND_ARGS[@]}"
   "${AGENT_TOOLS_BIND_ARGS[@]}"
   "${BIND_ARGS[@]}"
+  "${FILE_BIND_ARGS[@]}"
 
   --setenv HOME "$REAL_HOME"
   "${BWRAP_ENV_ARGS[@]}"
