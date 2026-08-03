@@ -14,6 +14,7 @@ By default, `limen`:
 - hides the real home directory behind an empty tmpfs
 - gives the sandbox a separate agent SSH directory at `~/.local/share/limen/ssh`
 - stores per-command state under `~/.local/state/limen/<agent>`
+- replaces `/tmp` and `/var/tmp` with writable tmpfs scratch directories
 - keeps network access enabled unless `--no-net` is used
 
 ## Install
@@ -101,8 +102,10 @@ rather than anonymized output.
 
 `limen` has three trust profiles.
 
-`external` is the default. It hides the real home directory and only exposes
-explicit project, state, SSH, tool, and bind paths:
+`external` is the default. It hides the real home directory behind tmpfs, then
+makes the explicit project, state, SSH, tool, and bind mounts available. Outside
+HOME, the host filesystem remains broadly visible read-only unless you also
+select `--host-root none`:
 
 ```sh
 limen --profile external -- codex
@@ -180,6 +183,15 @@ That maps a sandbox path like `~/.config/hermes-agent` to:
 ~/.local/state/limen/hermes-agent/home/.config/hermes-agent
 ```
 
+When the selected agent name is `pi` and HOME is hidden, Limen persists `~/.pi`
+automatically. Agent names default to the command basename and are sanitized
+for use as state-directory names.
+
+Limen adds its per-agent `bin` directory near the front of `PATH` and points
+`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` at the agent's isolated
+state directories. The shared-tools `bin` directory precedes the per-agent
+directory when shared tools are enabled.
+
 Use `--home read` or `--home write` only when you intentionally want broader
 home access:
 
@@ -197,6 +209,10 @@ Instead, `~/.ssh` inside the sandbox is backed by:
 ```text
 ~/.local/share/limen/ssh
 ```
+
+Shared or configured SSH directories are writable. Limen creates
+`known_hosts` and a strict default SSH config when they are missing, and its
+per-agent `ssh`, `scp`, and `sftp` wrappers consistently use that config.
 
 Use a separate SSH directory for a project or account:
 
@@ -238,6 +254,9 @@ rw ./generated  # writable build output
 
 Relative paths are resolved from the project directory. Paths starting with
 `~/` are resolved from the real home directory.
+
+Config and preset paths must be regular files rather than symlinks, and they
+must not be group- or world-writable.
 
 `ro` and `rw` bind source directories must already exist. If a bind path from a
 config or preset file is missing, the error includes the source file and line:
@@ -318,10 +337,12 @@ That creates `.limen/ssh/README.md` and `.limen/ssh/.gitignore`. Because
 limen runs in that project use project-local SSH instead of the shared SSH
 directory.
 
-Before applying project config, the wrapper prints the resolved bind and SSH
-paths and asks for confirmation. Sensitive locations such as `/`, `~`,
-`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.kube`, limen
-config/state/data directories, legacy Limen directories under `~/.agents`,
+Before applying project-local `ro`, `rw`, or `ssh-dir` directives from project
+config or a project preset, the wrapper prints the resolved paths and asks for
+confirmation. Project-local settings without any of those directives do not
+trigger a prompt. Sensitive locations such as `/`, `~`, `~/.ssh`, `~/.gnupg`,
+`~/.aws`, `~/.config/gh`, `~/.kube`, Limen config/state/data directories,
+legacy Limen state, preset, tool, and SSH directories under `~/.agents`,
 `/etc`, and `/usr/local/bin` are marked dangerous and require typing `allow`.
 
 Useful flags:
@@ -418,14 +439,21 @@ Use `--cwd-alias` for another absolute path:
 limen --cwd-alias /src -- codex
 ```
 
+The alias must be an existing absolute host directory and cannot be `/`, a
+location under HOME, `/dev`, `/proc`, `/sys`, `/tmp`, or `/var/tmp`.
+Consequently, `--workspace` requires `/workspace` to exist on the host.
+
 This reduces path exposure during normal command execution. It does not remove
 absolute paths already present in project files, logs, git metadata, generated
 files, or dry-run output.
 
 ## Shared Tools
 
-If present, `~/.local/share/limen/tools` is mounted read-only and
-`~/.local/share/limen/tools/bin` is added to `PATH`.
+By default, Limen ensures that `~/.local/share/limen/tools/bin` exists, mounts
+`~/.local/share/limen/tools` read-only, and adds its `bin` directory to `PATH`.
+Use `--agent-tools-dir` to select another shared-tools directory. Limen also
+mounts an existing `~/.tools` directory read-only for tools such as Node and
+nodenv shims.
 
 Allow a sandbox to modify shared tools:
 
