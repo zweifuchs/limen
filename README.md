@@ -3,9 +3,95 @@
 `limen` runs coding agents and other command-line harnesses inside a
 [Bubblewrap](https://github.com/containers/bubblewrap) sandbox.
 
-It is aimed at tools that should work in a project directory without getting
-ambient access to your real home directory, host SSH keys, package-manager
-state, and personal files.
+It gives a command the access needed for one project without automatically
+giving it writable access to the rest of the machine or mounting the user's
+real HOME and SSH key files.
+
+## What Limen Does
+
+Limen starts a command in a lightweight Linux mount namespace. It uses the
+host's installed programs and project files, so there is no container image to
+build or separate development environment to maintain. Bubblewrap changes what
+the process can see and which host paths it can modify.
+
+The default policy keeps the current project writable, hides the real HOME,
+and makes the rest of the host filesystem read-only. Additional directories or
+individual files can be exposed explicitly as read-only or read-write. Limen
+also separates agent state and SSH material from the user's normal files.
+
+Before starting a command, `limen --dry-run` prints the resolved access plan.
+This makes the sandbox policy inspectable instead of hiding it behind a large
+command line.
+
+Limen is a process sandbox, not a virtual machine. It shares the host kernel,
+does not filter system calls, and leaves network access enabled by default. The
+default read-only host-root mount also allows broad read access outside the
+hidden HOME. Use `--host-root none` and `--no-net` when a task needs a narrower
+boundary.
+
+## Where Limen Helps
+
+Limen is useful when a command needs normal development tools and focused
+project access, but should not inherit the full authority of the interactive
+user account. Typical situations include:
+
+- running a coding agent that may execute shell commands in a repository;
+- reviewing an unfamiliar project with the source tree read-only;
+- sharing selected notes, documentation, or model files as read-only context;
+- allowing generated output in one directory while protecting the rest of a
+  project;
+- keeping different tools or agent identities in separate state directories;
+- using dedicated SSH keys instead of exposing the user's normal `~/.ssh`;
+- running a task without network access; and
+- inspecting the exact mount plan before a command is allowed to start.
+
+Limen reduces accidental and over-broad access. It should not be treated as
+protection against a hostile kernel exploit, and writable binds should be
+granted with the same care as direct host access.
+
+## Example Use Cases
+
+Run a coding agent with the project writable and the real HOME hidden:
+
+```sh
+limen -- codex
+```
+
+Review a project without allowing source changes or network access:
+
+```sh
+limen --profile locked --no-net -- codex
+```
+
+Keep the project read-only but allow reports in one existing directory:
+
+```sh
+mkdir -p ./review-output
+limen --cwd read --rw ./review-output -- codex
+```
+
+Give an agent one reference file without exposing its containing directory:
+
+```sh
+limen --ro-file ~/notes/project-context.md -- codex
+```
+
+Use isolated Codex state and a dedicated SSH directory:
+
+```sh
+limen \
+  --persist .codex \
+  --ssh-dir ~/.local/share/limen/ssh/work \
+  -- codex
+```
+
+Audit the result without starting the agent:
+
+```sh
+limen --dry-run -- codex
+```
+
+## Default Policy
 
 By default, `limen`:
 
@@ -239,6 +325,15 @@ limen --real-ssh -- codex
 ```
 
 That mounts the real `~/.ssh` read-only.
+
+Limen does not clear an inherited `SSH_AUTH_SOCK`. With the default host-root
+mount, a reachable host SSH-agent socket may make identities loaded in that
+agent available even while the real `~/.ssh` is hidden. Unset the variable when
+that access is not wanted:
+
+```sh
+env -u SSH_AUTH_SOCK limen -- codex
+```
 
 ## Config Syntax
 
