@@ -1,5 +1,7 @@
 # limen
 
+![Limen: a wizard containing a demon within a boundary](img/limen.jpg)
+
 `limen` is a dependency-light Bash wrapper built on
 [Bubblewrap](https://github.com/containers/bubblewrap). It lets coding agents
 work freely inside one project without giving them writable access to the rest
