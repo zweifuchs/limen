@@ -248,8 +248,30 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   fi
   [[ "$(cat "$runtime_file")" == "writable-exception" ]] || fail "atomic replacement left bound file unchanged"
   ok "writable file atomic replacement rejected"
+
+  host_root_runtime_binds=(/usr /bin /lib)
+  if [[ -e /lib64 ]]; then
+    host_root_runtime_binds+=(/lib64)
+  fi
+  host_root_none_output="$(
+    run_limen --no-project-config -C "$ROOT" --host-root none \
+      --agent-tools none --ro "${host_root_runtime_binds[@]}" -- \
+      /bin/sh -c 'printf "host-root-none-runtime\n"'
+  )"
+  [[ "$host_root_none_output" == "host-root-none-runtime" ]] || fail "host root none runtime binds"
+  ok "host root none runtime binds"
+
+  inherited_environment_output="$(
+    LIMEN_TEST_INHERITED_ENV=visible \
+      run_limen --no-project-config -C "$ROOT" --agent-tools none -- \
+      /bin/sh -c 'printf "%s\n" "$LIMEN_TEST_INHERITED_ENV"'
+  )"
+  [[ "$inherited_environment_output" == "visible" ]] || fail "environment inherited"
+  ok "environment inherited"
 else
   ok "file bind runtime checks skipped"
+  ok "host root none runtime binds skipped"
+  ok "environment inherited runtime check skipped"
 fi
 
 persist_cmd="$(run_dry --persist .codex -- codex)"

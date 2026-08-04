@@ -33,6 +33,8 @@ In particular:
 - the host root is readable by default, except for paths hidden or replaced by
   more specific mounts;
 - network access is enabled unless `--no-net` is used; and
+- the caller's environment is inherited, so credentials stored in environment
+  variables remain visible unless they are removed before starting Limen; and
 - explicitly writable binds, agent state, shared tools, and selected SSH
   directories remain writable by the sandboxed process.
 

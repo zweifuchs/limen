@@ -64,7 +64,9 @@ limen -p codex --dry-run -- codex --dangerously-bypass-approvals-and-sandbox
 This protects files through mount permissions; it is not a virtual machine or
 a complete security boundary. The host outside HOME remains readable unless
 `--host-root none` is selected, and network access remains available unless
-`--no-net` is used.
+`--no-net` is used. An empty host root does not contain the executable, dynamic
+loader, libraries, or other system files; bind the runtime paths the command
+needs, as shown under [Common Commands](#common-commands).
 
 ## What Limen Does
 
@@ -85,8 +87,8 @@ command line.
 Limen is a process sandbox, not a virtual machine. It shares the host kernel,
 does not filter system calls, and leaves network access enabled by default. The
 default read-only host-root mount also allows broad read access outside the
-hidden HOME. Use `--host-root none` and `--no-net` when a task needs a narrower
-boundary.
+hidden HOME. For a narrower boundary, use `--host-root none` with explicit
+read-only runtime binds, and use `--no-net` when network access is unnecessary.
 
 ## Where Limen Helps
 
@@ -257,6 +259,13 @@ Do not expose the host filesystem root broadly:
 ```sh
 limen --host-root none --ro /usr /bin /lib /lib64 -- codex
 ```
+
+`--host-root none` starts with an empty host root. It is not useful by itself:
+the command can start only after its executable, dynamic loader, libraries,
+and any other required runtime files are bound into the sandbox. The paths
+above suit many conventional Linux installations, but distributions and
+commands may require different paths. Use `--dry-run` to inspect the resulting
+mount plan.
 
 Print the sandbox access plan without starting it:
 
@@ -677,6 +686,23 @@ Use `local` for local-model tools that need broader read access.
 
 Avoid `--home write` unless you deliberately want the sandboxed command to have
 full writable access to your real home directory.
+
+Limen inherits the caller's environment. Environment variables containing API
+keys, access tokens, passwords, socket paths, or other secrets remain visible
+to the sandboxed command even when HOME is hidden. Remove variables that the
+command does not need before starting Limen:
+
+```sh
+env -u OPENAI_API_KEY -u AWS_SECRET_ACCESS_KEY limen -- codex
+```
+
+For a tightly controlled environment, start with an empty one and add back the
+variables required by Limen and the command. At minimum, provide `HOME` and a
+usable `PATH`; add terminal and locale variables when needed:
+
+```sh
+env -i HOME="$HOME" PATH="$PATH" TERM="${TERM:-dumb}" limen -- codex
+```
 
 For the complete option reference:
 
