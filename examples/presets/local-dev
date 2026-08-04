@@ -1,0 +1,19 @@
+# Local-dev preset example.
+#
+# For agents running locally that need broad access to your tooling and
+# config directories. Uses profile local so real HOME is visible read-only.
+#
+# Install as:
+#   cp examples/presets/local-dev ~/.config/limen/presets/local-dev
+
+profile local
+
+# Shared agent skills and config — writable so the agent can install/update.
+rw ~/.agents
+rw ~/.pi
+
+# Scratch space.
+rw ~/tmp
+
+---
+my-local-agent

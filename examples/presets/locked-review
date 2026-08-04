@@ -1,10 +1,12 @@
 # Locked review preset example.
 #
-# The project is read-only, but ./review-output is writable when it exists.
+# The project is read-only. Optionally expose ./review-output for reports.
 
 profile locked
-rw ./review-output
 net off
+
+# Create ./review-output before uncommenting this bind.
+# rw ./review-output
 
 ---
 codex

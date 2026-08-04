@@ -4,8 +4,9 @@
 # --no-project-config is passed.
 
 # Relative paths are resolved from the project root.
-rw ./generated
-rw ./review-output
+# Create these directories before uncommenting their binds.
+# rw ./generated
+# rw ./review-output
 
 # Home paths are resolved from the real HOME.
 # ro ~/wiki

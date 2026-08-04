@@ -1,0 +1,24 @@
+# Shared-skills preset example.
+#
+# Mounts a shared skills directory so multiple agent harnesses can access
+# the same skill library. Each harness can still have its own private skills
+# under its own config directory.
+#
+# Typical layout:
+#   ~/.agents/skills/       — shared skills (borg-backup, forgejo, …)
+#   ~/.pi/agent/skills/     — pi-specific skills (tidal, wiki, …)
+#
+# Install as:
+#   cp examples/presets/shared-skills ~/.config/limen/presets/shared-skills
+
+profile local
+
+# Shared skills directory — mounted read-only so agents can use but not
+# modify skills from other harnesses. Make rw if the agent should edit them.
+ro ~/.agents/skills
+
+# Writable scratch for the agent's own work.
+rw ~/tmp
+
+---
+my-agent

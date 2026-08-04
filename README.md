@@ -1,11 +1,68 @@
 # limen
 
-`limen` runs coding agents and other command-line harnesses inside a
-[Bubblewrap](https://github.com/containers/bubblewrap) sandbox.
+`limen` is a dependency-light Bash wrapper built on
+[Bubblewrap](https://github.com/containers/bubblewrap). It lets coding agents
+work freely inside one project without giving them writable access to the rest
+of the machine.
 
-It gives a command the access needed for one project without automatically
-giving it writable access to the rest of the machine or mounting the user's
-real HOME and SSH key files.
+Bubblewrap provides the lightweight Linux mount namespace that enforces the
+filesystem boundary. Limen makes that boundary convenient to configure:
+profiles, config, and presets define what the agent can see and change. The
+project is writable by default, most of the host is read-only, the real HOME is
+hidden, and the user's normal SSH keys are not exposed. Extra access must be
+granted explicitly.
+
+## The Main Use Case: Contain Autonomous Coding Agents
+
+Limen is designed for running coding agents with broad autonomy inside the
+workdir while placing the filesystem boundary outside the agent itself. For
+example:
+
+```sh
+limen -p codex -- codex --dangerously-bypass-approvals-and-sandbox
+limen -p pi -- pi
+```
+
+Here, Codex runs without its own approval prompts or sandbox, but it still
+cannot write outside the project and other paths deliberately made writable by
+Limen. The same boundary is useful for Pi and other agents that can execute
+commands or modify files on your behalf.
+
+The default `external` profile provides this starting point:
+
+- the current project is writable;
+- the rest of the host filesystem is read-only;
+- the real HOME is hidden behind an empty temporary filesystem;
+- agent state is kept separately from the real HOME;
+- the user's real `~/.ssh` is not mounted; and
+- network access remains enabled.
+
+Profiles select useful baseline policies. Global config and presets customize
+them for a machine or agent, while project-local config and presets add the
+access needed by one particular project. Command-line options can override the
+result for a single run.
+
+Presets such as `codex` and `pi` hold reusable agent-specific settings. When a
+project needs special access, create a [project-local Limen setup](#project-config):
+
+```sh
+limen init
+```
+
+Then put project policy in `.limen/config` and, when useful, agent-specific
+overrides in `.limen/presets/codex` or `.limen/presets/pi`. For example, these
+files can expose an extra reference directory read-only or allow writes to a
+dedicated output directory. Inspect the complete resolved boundary before
+launching an agent with:
+
+```sh
+limen -p codex --dry-run -- codex --dangerously-bypass-approvals-and-sandbox
+```
+
+This protects files through mount permissions; it is not a virtual machine or
+a complete security boundary. The host outside HOME remains readable unless
+`--host-root none` is selected, and network access remains available unless
+`--no-net` is used.
 
 ## What Limen Does
 
@@ -105,18 +162,29 @@ By default, `limen`:
 
 ## Install
 
-Install Bubblewrap first.
+Limen supports Linux and requires:
+
+- Bash 4.3 or newer;
+- [Bubblewrap](https://github.com/containers/bubblewrap);
+- GNU `realpath` from coreutils; and
+- a system on which Bubblewrap can create user namespaces, either through
+  unprivileged user namespaces or a setuid Bubblewrap installation.
+
+It does not support macOS or Windows natively because Bubblewrap depends on
+Linux namespaces.
+
+Install Bubblewrap and coreutils first.
 
 Fedora:
 
 ```sh
-sudo dnf install bubblewrap
+sudo dnf install bubblewrap coreutils
 ```
 
 Debian or Ubuntu:
 
 ```sh
-sudo apt install bubblewrap
+sudo apt install bubblewrap coreutils
 ```
 
 Then put `limen` somewhere on your `PATH`:
@@ -129,6 +197,7 @@ Check that it runs:
 
 ```sh
 limen --help
+limen --version
 ```
 
 ## Quick Start
@@ -623,6 +692,10 @@ tests/run-tests.sh
 
 The suite runs Bash syntax checks, ShellCheck when installed, and dry-run
 behavior checks for the main mount modes.
+
+## Contact
+
+alfred.eichenseher(AT)googlemail.com
 
 ## License
 

@@ -3,7 +3,9 @@
 # Project presets take precedence over global presets with the same name.
 
 persist .codex
-rw ./generated
+
+# Create ./generated before uncommenting this bind.
+# rw ./generated
 
 ---
 codex

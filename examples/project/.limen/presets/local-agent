@@ -1,8 +1,10 @@
 # Project-local preset for a local-model agent.
 
 profile local
-ro ~/wiki
-rw ./generated
+
+# Create these directories before uncommenting their binds.
+# ro ~/wiki
+# rw ./generated
 
 ---
 my-local-agent

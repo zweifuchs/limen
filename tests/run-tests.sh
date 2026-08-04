@@ -82,8 +82,13 @@ help="$(run_limen --help)"
 assert_contains "$help" "Sandbox agent work with bubblewrap." "help renders"
 assert_contains "$help" "/home/user" "help uses generic home example"
 assert_contains "$help" "init [--ssh]" "help includes init"
+assert_contains "$help" "--version" "help includes version"
 assert_contains "$help" "--ro-file FILE..." "help includes read-only files"
 assert_contains "$help" "--rw-file FILE..." "help includes writable files"
+
+version="$(run_limen --version)"
+[[ "$version" == "limen 0.1.0" ]] || fail "version output"
+ok "version output"
 
 init_project="$tmp/init-project"
 mkdir -p "$init_project"

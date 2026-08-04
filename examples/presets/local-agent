@@ -4,8 +4,10 @@
 # broad local context, and add writable directories explicitly.
 
 profile local
-rw ~/tmp
-ro ~/wiki
+
+# Create these directories before uncommenting their binds.
+# rw ~/tmp
+# ro ~/wiki
 
 ---
 my-local-agent

@@ -1,0 +1,17 @@
+# Tool-mix preset example.
+#
+# Shows mixing read-only and read-write binds for an agent that needs
+# access to some tools but shouldn't modify them.
+#
+# Install as:
+#   cp examples/presets/tool-mix ~/.config/limen/presets/tool-mix
+
+# Tools are read-only — the agent can run them but not modify.
+ro ~/.local/bin
+
+# Agent state directories are writable.
+rw ~/.gemini
+rw ~/.antigravitycli
+
+---
+agy

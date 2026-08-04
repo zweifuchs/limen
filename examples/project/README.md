@@ -9,8 +9,10 @@ sandbox policy, project presets, or explicit project-local SSH.
 .limen/
   config
   presets/
-    codex
-    local-agent
+    codex        # isolated agent state via persist
+    local-agent  # local-model agent (profile local)
+    local-dev    # local agent with HOME and skills access
+    tool-mix     # ro tools + rw agent state
   ssh/
     .gitignore
     README.md

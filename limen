@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PROGRAM="$(basename "$0")"
+VERSION="0.1.0"
 
 usage() {
   cat <<EOF
@@ -39,6 +40,9 @@ Commands:
         $PROGRAM init --ssh
 
 Options:
+  --version
+      Print the limen version and exit.
+
   -C, --project DIR
       Project directory to use as sandbox working directory.
       Default: \$PROJECT or current directory.
@@ -1155,6 +1159,10 @@ pre_scan_args() {
         SAW_HELP=1
         ((i += 1))
         ;;
+      --version)
+        SAW_VERSION=1
+        ((i += 1))
+        ;;
       init)
         SAW_INIT=1
         ((i += 1))
@@ -1284,7 +1292,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|-b|--bind|--rw|-r|--ro-bind|--ro|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1324,6 +1332,7 @@ PRESET_FILE=""
 PRESET_SOURCE=""
 SAW_PRESET=0
 SAW_HELP=0
+SAW_VERSION=0
 SAW_INIT=0
 
 PROFILE="${AGENT_PROFILE:-external}"
@@ -1361,6 +1370,11 @@ ORIGINAL_ARGV=("$@")
 
 pre_scan_args "${ORIGINAL_ARGV[@]}"
 
+if [[ "$SAW_VERSION" == "1" ]]; then
+  printf '%s %s\n' "$PROGRAM" "$VERSION"
+  exit 0
+fi
+
 if [[ "$SAW_INIT" == "1" ]]; then
   run_init "${ORIGINAL_ARGV[@]}"
   exit 0
@@ -1391,6 +1405,11 @@ fi
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --version)
+      printf '%s %s\n' "$PROGRAM" "$VERSION"
+      exit 0
+      ;;
+
     -h|--help)
       usage
       exit 0

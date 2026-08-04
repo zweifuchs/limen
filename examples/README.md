@@ -1,7 +1,7 @@
 # Limen Examples
 
-This directory contains copyable examples for global presets and project-local
-configuration.
+This directory contains copyable examples for global presets, project-local
+configuration, and shared skills.
 
 ## Global Presets
 
@@ -11,12 +11,40 @@ Example global presets live in:
 examples/presets/
 ```
 
+| Preset | Profile | Pattern | Use When |
+|---|---|---|---|
+| `codex` | external | `persist` | Isolated agent state |
+| `local-dev` | local | multi `rw` | Local agent needs HOME access |
+| `locked-review` | locked | read-only project | Code review without writes |
+| `shared-skills` | local | `ro` shared dir | Multiple harnesses share skills |
+| `tool-mix` | external | `ro` + `rw` mix | Agent runs tools but shouldn't modify them |
+
 Copy one into your active limen preset directory:
 
 ```sh
 mkdir -p "${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}/presets"
 cp examples/presets/codex "${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}/presets/codex"
 ```
+
+## Limen Project Setup Skill
+
+The canonical skill in [`limen-project-setup/`](../limen-project-setup/) teaches
+Codex how to inspect a repository and create or update an appropriate
+project-local Limen configuration.
+
+Install it globally for Codex from the repository root:
+
+```sh
+mkdir -p ~/.agents/skills
+cp -R limen-project-setup ~/.agents/skills/
+```
+
+For Codex, the installed path is
+`~/.agents/skills/limen-project-setup/SKILL.md`. Other agent harnesses may use
+different skill directories or discovery mechanisms; consult the harness's
+documentation rather than assuming the Codex path is portable.
+
+See [`examples/skills/`](skills/) for installation and usage details.
 
 ## Expanded Project Layout
 
@@ -46,6 +74,10 @@ an optional project-local SSH directory:
 PROJECT/.limen/
   config
   presets/
+    codex
+    local-agent
+    local-dev       # local agent with HOME access
+    tool-mix        # ro/rw mix
   ssh/  # optional; created by limen init --ssh
 ```
 
