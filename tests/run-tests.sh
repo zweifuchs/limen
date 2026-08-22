@@ -6,10 +6,14 @@ LIMEN="$ROOT/limen"
 
 tmp="$(mktemp -d)"
 runtime_file=""
+runtime_bind_root=""
 cleanup() {
   rm -rf "$tmp"
   if [[ -n "$runtime_file" ]]; then
     rm -f "$runtime_file" "$runtime_file.tmp"
+  fi
+  if [[ -n "$runtime_bind_root" ]]; then
+    rm -rf "$runtime_bind_root"
   fi
 }
 trap cleanup EXIT
@@ -181,6 +185,16 @@ bind_alias_cmd="$(run_dry --rw "$rw_dir" --ro "$ro_dir" -- bash)"
 assert_contains "$bind_alias_cmd" "$rw_dir -> $rw_dir" "writable bind alias"
 assert_contains "$bind_alias_cmd" "$ro_dir -> $ro_dir" "read-only bind alias"
 
+directory_bind_target="$tmp/directory-bind-target"
+rw_directory_link="$tmp/rw-directory-link"
+ro_directory_link="$tmp/ro-directory-link"
+mkdir -p "$directory_bind_target"
+ln -s "$directory_bind_target" "$rw_directory_link"
+ln -s "$directory_bind_target" "$ro_directory_link"
+directory_symlink_bind_cmd="$(run_dry --rw "$rw_directory_link" --ro "$ro_directory_link" -- bash)"
+assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $rw_directory_link" "writable directory symlink keeps destination"
+assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $ro_directory_link" "read-only directory symlink keeps destination"
+
 rw_file="$tmp/rw-file"
 rw_file_two="$tmp/rw file two"
 ro_file="$tmp/ro-file"
@@ -249,6 +263,23 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   [[ "$(cat "$runtime_file")" == "writable-exception" ]] || fail "atomic replacement left bound file unchanged"
   ok "writable file atomic replacement rejected"
 
+  runtime_bind_root="$(mktemp -d "$ROOT/.limen-runtime-bind.XXXXXX")"
+  runtime_bind_home="$runtime_bind_root/home"
+  runtime_bind_project="$runtime_bind_root/project"
+  runtime_bind_target="$runtime_bind_root/target"
+  runtime_bind_link="$runtime_bind_home/synced"
+  mkdir -p "$runtime_bind_home" "$runtime_bind_project" "$runtime_bind_target"
+  ln -s "$runtime_bind_target" "$runtime_bind_link"
+  printf 'rw %s\n' "$runtime_bind_link" > "$runtime_bind_project/.limen"
+  HOME="$runtime_bind_home" \
+    XDG_CONFIG_HOME="$runtime_bind_home/.config" \
+    XDG_STATE_HOME="$runtime_bind_home/.local/state" \
+    XDG_DATA_HOME="$runtime_bind_home/.local/share" \
+    "$LIMEN" --yes-project-config -C "$runtime_bind_project" -- \
+    /bin/sh -c 'printf "through-link\n" > "$1/result"' sh "$runtime_bind_link"
+  [[ "$(cat "$runtime_bind_target/result")" == "through-link" ]] || fail "project config directory symlink runtime bind"
+  ok "project config directory symlink runtime bind"
+
   host_root_runtime_binds=(/usr /bin /lib)
   if [[ -e /lib64 ]]; then
     host_root_runtime_binds+=(/lib64)
@@ -270,6 +301,7 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   ok "environment inherited"
 else
   ok "file bind runtime checks skipped"
+  ok "project config directory symlink runtime bind skipped"
   ok "host root none runtime binds skipped"
   ok "environment inherited runtime check skipped"
 fi
@@ -314,18 +346,25 @@ fi
 ok "legacy preset fallback disabled"
 
 generated="$project/generated"
+generated_target="$tmp/generated-target"
+generated_link="$project/generated-link"
 mkdir -p "$generated"
+mkdir -p "$generated_target"
+ln -s "$generated_target" "$generated_link"
 project_input="$project/input.txt"
 project_output="$project/output.txt"
 printf 'input\n' > "$project_input"
 printf 'output\n' > "$project_output"
 cat > "$project/.limen" <<'PROJECT_CONFIG'
 rw ./generated
+rw ./generated-link
 ro-file ./input.txt
 rw-file ./output.txt
 PROJECT_CONFIG
 project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"
 assert_contains "$project_config_cmd" "$generated -> $generated" "project config bind"
+assert_contains "$project_config_cmd" "$generated_target -> $generated_link" "project config directory symlink keeps destination"
+assert_contains "$project_config_cmd" "resolved host source: $generated_target" "project config reports directory symlink source"
 assert_contains "$project_config_cmd" "Read-only files:" "project config read-only file prompt"
 assert_contains "$project_config_cmd" "$project_input -> $project_input" "project config read-only file"
 assert_contains "$project_config_cmd" "Read-write files:" "project config writable file prompt"
@@ -334,6 +373,15 @@ assert_contains "$project_config_cmd" "$project_output -> $project_output" "proj
 mkdir -p "$home/.ssh"
 sensitive_file="$home/.ssh/id_test"
 printf 'not a real key\n' > "$sensitive_file"
+sensitive_directory_link="$project/sensitive-directory-link"
+ln -s "$home/.ssh" "$sensitive_directory_link"
+cat > "$project/.limen" <<'PROJECT_CONFIG'
+rw ./sensitive-directory-link
+PROJECT_CONFIG
+if run_limen --yes-project-config --dry-run -C "$project" -- bash >/dev/null 2>&1; then
+  fail "symlinked sensitive project directory requires dangerous approval"
+fi
+ok "symlinked sensitive project directory requires dangerous approval"
 cat > "$project/.limen" <<'PROJECT_CONFIG'
 ro-file ~/.ssh/id_test
 PROJECT_CONFIG

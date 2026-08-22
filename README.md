@@ -447,10 +447,13 @@ Relative paths are resolved from the project directory. Paths starting with
 Config and preset paths must be regular files rather than symlinks, and they
 must not be group- or world-writable.
 
-`ro` and `rw` bind source directories must already exist. `ro-file` and
-`rw-file` sources must be existing regular files and cannot be symlinks. If a
-bind path from a config or preset file is missing, the error includes the source
-file and line:
+`ro` and `rw` bind source directories must already exist. Directory bind paths
+may be symlinks: Limen resolves the host source while keeping the configured
+path as the destination inside the sandbox. The project-config startup summary
+shows the resolved host source beneath such entries. `ro-file` and `rw-file`
+sources must be existing regular files and cannot be symlinks. If a bind path
+from a config or preset file is missing, the error includes the source file and
+line:
 
 ```text
 limen: preset bind source is not an available directory: /old/path (from /home/user/.config/limen/presets/pi:3)

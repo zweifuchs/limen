@@ -333,14 +333,6 @@ realpath_ms() {
   realpath -sm "$1"
 }
 
-resolve_bind_path() {
-  if [[ "$HOST_ROOT_MODE" == "none" ]]; then
-    realpath_ms "$1"
-  else
-    realpath_m "$1"
-  fi
-}
-
 sanitize_agent_name() {
   local name="$1"
   name="$(basename "$name")"
@@ -835,6 +827,16 @@ run_init() {
   fi
 }
 
+print_resolved_project_bind_source() {
+  local path="$1"
+  local resolved
+  resolved="$(realpath_m "$path")"
+
+  if [[ "$resolved" != "$path" ]]; then
+    printf '    resolved host source: %s\n' "$resolved" >&2
+  fi
+}
+
 print_project_config_binds() {
   local i
 
@@ -863,6 +865,7 @@ print_project_config_binds() {
         tty_reset >&2
       fi
       printf '\n' >&2
+      print_resolved_project_bind_source "${PROJECT_CONFIG_RO_BINDS[$i]}"
     done
     printf '\n' >&2
   fi
@@ -878,6 +881,7 @@ print_project_config_binds() {
         tty_reset >&2
       fi
       printf '\n' >&2
+      print_resolved_project_bind_source "${PROJECT_CONFIG_RW_BINDS[$i]}"
     done
     printf '\n' >&2
   fi
@@ -960,7 +964,8 @@ parse_limen_file() {
     case "$mode" in
       ro|rw|ssh-dir|agent-tools-dir)
         [[ -n "$value" ]] || die "$kind entry requires a path at $file:$line_no: $line"
-        resolved="$(realpath_m "$(expand_config_path "$value")")"
+        expanded="$(realpath_ms "$(expand_config_path "$value")")"
+        resolved="$(realpath_m "$expanded")"
         if [[ "$mode" == "ssh-dir" ]]; then
           [[ "$resolved" != "/" ]] || die "$kind ssh-dir cannot be / at $file:$line_no"
         elif [[ "$mode" == "agent-tools-dir" ]]; then
@@ -970,10 +975,10 @@ parse_limen_file() {
         fi
         case "$mode" in
           ro)
-            out_args+=(--ro "$resolved")
+            out_args+=(--ro "$expanded")
             ;;
           rw)
-            out_args+=(--rw "$resolved")
+            out_args+=(--rw "$expanded")
             ;;
           ssh-dir)
             out_args+=(--ssh-dir "$resolved")
@@ -1057,7 +1062,7 @@ check_project_config_binds() {
         dangerous=1
         has_dangerous=1
       fi
-    elif is_dangerous_project_bind "$path"; then
+    elif is_dangerous_project_bind "$path" || is_dangerous_project_bind "$(realpath_m "$path")"; then
       dangerous=1
       has_dangerous=1
     fi
@@ -1828,27 +1833,31 @@ BIND_ARGS=()
 FILE_BIND_ARGS=()
 
 add_rw_bind() {
+  local dest
   local src
-  src="$(resolve_bind_path "$1")"
+  dest="$(realpath_ms "$1")"
+  src="$(realpath_m "$dest")"
 
   [[ -d "$src" ]] || die "bind source is not a directory: $src"
 
   if [[ "$HOST_ROOT_MODE" != "none" ]]; then
-    BIND_ARGS+=(--dir "$src")
+    BIND_ARGS+=(--dir "$dest")
   fi
-  BIND_ARGS+=(--bind "$src" "$src")
+  BIND_ARGS+=(--bind "$src" "$dest")
 }
 
 add_ro_bind() {
+  local dest
   local src
-  src="$(resolve_bind_path "$1")"
+  dest="$(realpath_ms "$1")"
+  src="$(realpath_m "$dest")"
 
   [[ -d "$src" ]] || die "ro-bind source is not a directory: $src"
 
   if [[ "$HOST_ROOT_MODE" != "none" ]]; then
-    BIND_ARGS+=(--dir "$src")
+    BIND_ARGS+=(--dir "$dest")
   fi
-  BIND_ARGS+=(--ro-bind "$src" "$src")
+  BIND_ARGS+=(--ro-bind "$src" "$dest")
 }
 
 add_file_bind() {
@@ -1870,7 +1879,7 @@ add_file_bind() {
   esac
 
   [[ ! -L "$input" ]] || die "${mode}-file source must not be a symlink: $input"
-  src="$(resolve_bind_path "$input")"
+  src="$(realpath_m "$input")"
   [[ -f "$src" ]] || die "${mode}-file source is not a regular file: $src"
 
   FILE_BIND_ARGS+=("$op" "$src" "$src")
