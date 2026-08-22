@@ -7,7 +7,12 @@ LIMEN="$ROOT/limen"
 tmp="$(mktemp -d)"
 runtime_file=""
 runtime_bind_root=""
+runtime_bind_pid=""
 cleanup() {
+  if [[ -n "$runtime_bind_pid" ]]; then
+    kill "$runtime_bind_pid" 2>/dev/null || true
+    wait "$runtime_bind_pid" 2>/dev/null || true
+  fi
   rm -rf "$tmp"
   if [[ -n "$runtime_file" ]]; then
     rm -f "$runtime_file" "$runtime_file.tmp"
@@ -186,14 +191,19 @@ assert_contains "$bind_alias_cmd" "$rw_dir -> $rw_dir" "writable bind alias"
 assert_contains "$bind_alias_cmd" "$ro_dir -> $ro_dir" "read-only bind alias"
 
 directory_bind_target="$tmp/directory-bind-target"
-rw_directory_link="$tmp/rw-directory-link"
-ro_directory_link="$tmp/ro-directory-link"
+rw_directory_link="$home/rw-directory-link"
+ro_directory_link="$home/ro-directory-link"
 mkdir -p "$directory_bind_target"
 ln -s "$directory_bind_target" "$rw_directory_link"
 ln -s "$directory_bind_target" "$ro_directory_link"
 directory_symlink_bind_cmd="$(run_dry --rw "$rw_directory_link" --ro "$ro_directory_link" -- bash)"
 assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $rw_directory_link" "writable directory symlink keeps destination"
 assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $ro_directory_link" "read-only directory symlink keeps destination"
+
+visible_directory_symlink_bind_cmd="$(run_dry --home read --rw "$rw_directory_link" --ro "$ro_directory_link" -- bash)"
+assert_contains "$visible_directory_symlink_bind_cmd" "$directory_bind_target -> $directory_bind_target" "visible directory symlink uses resolved mountpoint"
+assert_not_contains "$visible_directory_symlink_bind_cmd" "$directory_bind_target -> $rw_directory_link" "visible writable directory symlink is not a mountpoint"
+assert_not_contains "$visible_directory_symlink_bind_cmd" "$directory_bind_target -> $ro_directory_link" "visible read-only directory symlink is not a mountpoint"
 
 rw_file="$tmp/rw-file"
 rw_file_two="$tmp/rw file two"
@@ -268,7 +278,7 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   runtime_bind_project="$runtime_bind_root/project"
   runtime_bind_target="$runtime_bind_root/target"
   runtime_bind_link="$runtime_bind_home/synced"
-  mkdir -p "$runtime_bind_home" "$runtime_bind_project" "$runtime_bind_target"
+  mkdir -p "$runtime_bind_home/.ssh" "$runtime_bind_project" "$runtime_bind_target"
   ln -s "$runtime_bind_target" "$runtime_bind_link"
   printf 'rw %s\n' "$runtime_bind_link" > "$runtime_bind_project/.limen"
   HOME="$runtime_bind_home" \
@@ -278,7 +288,31 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
     "$LIMEN" --yes-project-config -C "$runtime_bind_project" -- \
     /bin/sh -c 'printf "through-link\n" > "$1/result"' sh "$runtime_bind_link"
   [[ "$(cat "$runtime_bind_target/result")" == "through-link" ]] || fail "project config directory symlink runtime bind"
-  ok "project config directory symlink runtime bind"
+  ok "hidden home directory symlink runtime bind"
+
+  HOME="$runtime_bind_home" \
+    XDG_CONFIG_HOME="$runtime_bind_home/.config" \
+    XDG_STATE_HOME="$runtime_bind_home/.local/state" \
+    XDG_DATA_HOME="$runtime_bind_home/.local/share" \
+    "$LIMEN" --yes-project-config --home read -C "$runtime_bind_project" -- \
+    /bin/sh -c 'touch "$1/first-ready"; while [ ! -e "$1/release" ]; do sleep 0.05; done' sh "$runtime_bind_link" &
+  runtime_bind_pid=$!
+  for _ in {1..100}; do
+    [[ -e "$runtime_bind_target/first-ready" ]] && break
+    sleep 0.05
+  done
+  [[ -e "$runtime_bind_target/first-ready" ]] || fail "first visible symlink session started"
+  HOME="$runtime_bind_home" \
+    XDG_CONFIG_HOME="$runtime_bind_home/.config" \
+    XDG_STATE_HOME="$runtime_bind_home/.local/state" \
+    XDG_DATA_HOME="$runtime_bind_home/.local/share" \
+    "$LIMEN" --yes-project-config --home read -C "$runtime_bind_project" -- \
+    /bin/sh -c 'printf "concurrent\n" > "$1/concurrent"' sh "$runtime_bind_link"
+  touch "$runtime_bind_target/release"
+  wait "$runtime_bind_pid"
+  runtime_bind_pid=""
+  [[ "$(cat "$runtime_bind_target/concurrent")" == "concurrent" ]] || fail "concurrent visible symlink directory bind"
+  ok "visible home directory symlink concurrent runtime binds"
 
   host_root_runtime_binds=(/usr /bin /lib)
   if [[ -e /lib64 ]]; then
@@ -301,7 +335,8 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   ok "environment inherited"
 else
   ok "file bind runtime checks skipped"
-  ok "project config directory symlink runtime bind skipped"
+  ok "hidden home directory symlink runtime bind skipped"
+  ok "visible home directory symlink concurrent runtime binds skipped"
   ok "host root none runtime binds skipped"
   ok "environment inherited runtime check skipped"
 fi
@@ -363,7 +398,8 @@ rw-file ./output.txt
 PROJECT_CONFIG
 project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"
 assert_contains "$project_config_cmd" "$generated -> $generated" "project config bind"
-assert_contains "$project_config_cmd" "$generated_target -> $generated_link" "project config directory symlink keeps destination"
+assert_contains "$project_config_cmd" "$generated_target -> $generated_target" "visible project directory symlink uses resolved mountpoint"
+assert_not_contains "$project_config_cmd" "$generated_target -> $generated_link" "visible project directory symlink is not a mountpoint"
 assert_contains "$project_config_cmd" "resolved host source: $generated_target" "project config reports directory symlink source"
 assert_contains "$project_config_cmd" "Read-only files:" "project config read-only file prompt"
 assert_contains "$project_config_cmd" "$project_input -> $project_input" "project config read-only file"

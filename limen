@@ -1832,32 +1832,71 @@ esac
 BIND_ARGS=()
 FILE_BIND_ARGS=()
 
+sandbox_keeps_host_path() {
+  local path="$1"
+
+  if path_is_or_under "$path" "$CWD_MOUNT_PATH"; then
+    return 0
+  fi
+
+  if path_is_or_under "$path" "$REAL_HOME"; then
+    case "$HOME_MODE" in
+      read|write)
+        return 0
+        ;;
+      hidden)
+        if path_is_or_under "$path" "$AGENT_STATE"; then
+          return 0
+        fi
+        if [[ "$AGENT_TOOLS_MODE" != "none" ]] && path_is_or_under "$path" "$AGENT_TOOLS_DIR"; then
+          return 0
+        fi
+        return 1
+        ;;
+    esac
+  fi
+
+  [[ "$HOST_ROOT_MODE" == "read" ]]
+}
+
 add_rw_bind() {
   local dest
+  local mountpoint
   local src
   dest="$(realpath_ms "$1")"
   src="$(realpath_m "$dest")"
+  mountpoint="$dest"
 
   [[ -d "$src" ]] || die "bind source is not a directory: $src"
 
-  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
-    BIND_ARGS+=(--dir "$dest")
+  if [[ "$src" != "$dest" ]] && sandbox_keeps_host_path "$dest"; then
+    mountpoint="$src"
   fi
-  BIND_ARGS+=(--bind "$src" "$dest")
+
+  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
+    BIND_ARGS+=(--dir "$mountpoint")
+  fi
+  BIND_ARGS+=(--bind "$src" "$mountpoint")
 }
 
 add_ro_bind() {
   local dest
+  local mountpoint
   local src
   dest="$(realpath_ms "$1")"
   src="$(realpath_m "$dest")"
+  mountpoint="$dest"
 
   [[ -d "$src" ]] || die "ro-bind source is not a directory: $src"
 
-  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
-    BIND_ARGS+=(--dir "$dest")
+  if [[ "$src" != "$dest" ]] && sandbox_keeps_host_path "$dest"; then
+    mountpoint="$src"
   fi
-  BIND_ARGS+=(--ro-bind "$src" "$dest")
+
+  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
+    BIND_ARGS+=(--dir "$mountpoint")
+  fi
+  BIND_ARGS+=(--ro-bind "$src" "$mountpoint")
 }
 
 add_file_bind() {
