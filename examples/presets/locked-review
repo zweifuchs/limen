@@ -5,7 +5,7 @@
 profile locked
 net off
 
-# Create ./review-output before uncommenting this bind.
+# Missing bind directories offer to be created when the preset is used.
 # rw ./review-output
 
 ---

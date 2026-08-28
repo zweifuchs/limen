@@ -107,6 +107,10 @@ Options:
       May be repeated.
       Supports shell brace expansion.
 
+  --hide DIR...
+      Hide one or more existing directories behind empty read-only mounts.
+      May be repeated. File binds can expose selected files from inside them.
+
   --rw-file FILE...
       Bind one or more existing regular files read-write at the same paths.
       May be repeated. Direct writes affect the host files, but atomic
@@ -474,6 +478,48 @@ confirm_from_tty() {
   fi
 }
 
+handle_missing_bind_dir() {
+  local path="$1"
+  local detail="${2:-}"
+  local reply
+  local tty_fd
+
+  printf '%s: warning: bind directory is not available: %s%s\n' \
+    "$PROGRAM" "$path" "$detail" >&2
+
+  if ! { exec {tty_fd}<>/dev/tty; } 2>/dev/null; then
+    mkdir -p -- "$path" || die "could not create bind directory: $path"
+    return 0
+  fi
+
+  while true; do
+    printf 'Create it, ignore this bind, or stop? [C/i/s] ' >&"$tty_fd"
+    IFS= read -r reply <&"$tty_fd" || {
+      exec {tty_fd}>&-
+      die "could not read a choice for missing bind directory: $path"
+    }
+
+    case "$reply" in
+      ''|c|C|create|Create)
+        exec {tty_fd}>&-
+        mkdir -p -- "$path" || die "could not create bind directory: $path"
+        return 0
+        ;;
+      i|I|ignore|Ignore)
+        exec {tty_fd}>&-
+        return 1
+        ;;
+      s|S|stop|Stop)
+        exec {tty_fd}>&-
+        die "stopped because bind directory is missing: $path"
+        ;;
+      *)
+        printf 'Please choose create, ignore, or stop.\n' >&"$tty_fd"
+        ;;
+    esac
+  done
+}
+
 print_shell_command() {
   local arg
   local first=1
@@ -583,6 +629,12 @@ print_dry_run() {
   fi
   printf '\n'
 
+  if [[ "${#HIDDEN_PATHS[@]}" -gt 0 ]]; then
+    printf 'Hidden host paths:\n'
+    printf '  %s\n' "${HIDDEN_PATHS[@]}"
+    printf '\n'
+  fi
+
   print_bind_entries "Writable host paths" rw \
     "${PROJECT_BIND_ARGS[@]}" \
     "${LIMEN_STATE_BIND_ARGS[@]}" \
@@ -689,6 +741,9 @@ write_init_config() {
 
 # Read-write project directories to expose inside the sandbox.
 # rw ./generated
+
+# Hide a directory even when its parent is exposed.
+# hide ~/wiki/private
 
 # Expose individual existing regular files at the same sandbox paths.
 # ro-file ~/notes/context.md
@@ -962,7 +1017,7 @@ parse_limen_file() {
     value="$(trim_line "$rest")"
 
     case "$mode" in
-      ro|rw|ssh-dir|agent-tools-dir)
+      ro|rw|hide|ssh-dir|agent-tools-dir)
         [[ -n "$value" ]] || die "$kind entry requires a path at $file:$line_no: $line"
         expanded="$(realpath_ms "$(expand_config_path "$value")")"
         resolved="$(realpath_m "$expanded")"
@@ -970,8 +1025,12 @@ parse_limen_file() {
           [[ "$resolved" != "/" ]] || die "$kind ssh-dir cannot be / at $file:$line_no"
         elif [[ "$mode" == "agent-tools-dir" ]]; then
           [[ "$resolved" != "/" ]] || die "$kind agent-tools-dir cannot be / at $file:$line_no"
+        elif [[ "$mode" == "hide" ]]; then
+          [[ -d "$resolved" ]] || die "$kind hidden path is not an available directory: $resolved (from $file:$line_no)"
         else
-          [[ -d "$resolved" ]] || die "$kind bind source is not an available directory: $resolved (from $file:$line_no)"
+          if [[ ! -d "$resolved" ]] && ! handle_missing_bind_dir "$resolved" " (from $file:$line_no)"; then
+            continue
+          fi
         fi
         case "$mode" in
           ro)
@@ -979,6 +1038,9 @@ parse_limen_file() {
             ;;
           rw)
             out_args+=(--rw "$expanded")
+            ;;
+          hide)
+            out_args+=(--hide "$expanded")
             ;;
           ssh-dir)
             out_args+=(--ssh-dir "$resolved")
@@ -1297,7 +1359,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--hide|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1318,6 +1380,7 @@ PRESET_DIR="$LIMEN_CONFIG_HOME/presets"
 
 EXTRA_BINDS=()
 EXTRA_RO_BINDS=()
+EXTRA_HIDDEN_DIRS=()
 EXTRA_RW_FILES=()
 EXTRA_RO_FILES=()
 PERSIST_PATHS=()
@@ -1526,6 +1589,31 @@ while [[ $# -gt 0 ]]; do
       done
 
       [[ "$got_ro_bind" == "1" ]] || die "$ro_bind_option requires at least one path"
+      ;;
+
+    --hide)
+      shift
+      [[ $# -gt 0 ]] || die "--hide requires at least one path"
+
+      got_hidden_dir=0
+      while [[ $# -gt 0 ]]; do
+        if is_wrapper_option "$1"; then
+          break
+        fi
+
+        case "$1" in
+          -*)
+            die "unknown option while parsing --hide: $1"
+            ;;
+          *)
+            EXTRA_HIDDEN_DIRS+=("$1")
+            got_hidden_dir=1
+            shift
+            ;;
+        esac
+      done
+
+      [[ "$got_hidden_dir" == "1" ]] || die "--hide requires at least one path"
       ;;
 
     --rw-file)
@@ -1830,6 +1918,9 @@ case "$HOME_MODE" in
 esac
 
 BIND_ARGS=()
+HIDE_ARGS=()
+HIDE_RO_ARGS=()
+HIDDEN_PATHS=()
 FILE_BIND_ARGS=()
 
 sandbox_keeps_host_path() {
@@ -1867,7 +1958,9 @@ add_rw_bind() {
   src="$(realpath_m "$dest")"
   mountpoint="$dest"
 
-  [[ -d "$src" ]] || die "bind source is not a directory: $src"
+  if [[ ! -d "$src" ]] && ! handle_missing_bind_dir "$src"; then
+    return 0
+  fi
 
   if [[ "$src" != "$dest" ]] && sandbox_keeps_host_path "$dest"; then
     mountpoint="$src"
@@ -1887,7 +1980,9 @@ add_ro_bind() {
   src="$(realpath_m "$dest")"
   mountpoint="$dest"
 
-  [[ -d "$src" ]] || die "ro-bind source is not a directory: $src"
+  if [[ ! -d "$src" ]] && ! handle_missing_bind_dir "$src"; then
+    return 0
+  fi
 
   if [[ "$src" != "$dest" ]] && sandbox_keeps_host_path "$dest"; then
     mountpoint="$src"
@@ -1897,6 +1992,19 @@ add_ro_bind() {
     BIND_ARGS+=(--dir "$mountpoint")
   fi
   BIND_ARGS+=(--ro-bind "$src" "$mountpoint")
+}
+
+add_hidden_dir() {
+  local dest
+  local src
+  dest="$(realpath_ms "$1")"
+  src="$(realpath_m "$dest")"
+
+  [[ -d "$src" ]] || die "hidden path is not a directory: $src"
+
+  HIDDEN_PATHS+=("$dest")
+  HIDE_ARGS+=(--dir "$dest" --tmpfs "$dest")
+  HIDE_RO_ARGS+=(--remount-ro "$dest")
 }
 
 add_file_bind() {
@@ -1992,6 +2100,10 @@ done
 
 for path in "${EXTRA_RO_BINDS[@]}"; do
   add_ro_bind "$path"
+done
+
+for path in "${EXTRA_HIDDEN_DIRS[@]}"; do
+  add_hidden_dir "$path"
 done
 
 for path in "${EXTRA_RW_FILES[@]}"; do
@@ -2090,7 +2202,9 @@ BWRAP_CMD=(
   "${SSH_BIND_ARGS[@]}"
   "${AGENT_TOOLS_BIND_ARGS[@]}"
   "${BIND_ARGS[@]}"
+  "${HIDE_ARGS[@]}"
   "${FILE_BIND_ARGS[@]}"
+  "${HIDE_RO_ARGS[@]}"
 
   --setenv HOME "$REAL_HOME"
   "${BWRAP_ENV_ARGS[@]}"

@@ -230,6 +230,23 @@ Give it one extra read-only directory:
 limen --ro ~/notes -- codex
 ```
 
+Hide a directory even though its parent is otherwise available:
+
+```sh
+limen --hide ~/notes/private -- codex
+```
+
+The hidden directory appears empty and read-only. File binds are applied after
+hidden-directory mounts, so selected files can be exposed again:
+
+```sh
+limen --hide ~/notes/private \
+  --ro-file ~/notes/private/context.md -- codex
+```
+
+Hiding is path-based. If the same host directory is reachable through another
+path or an additional bind, hide that path separately when necessary.
+
 Expose individual existing files without mounting their entire directories:
 
 ```sh
@@ -429,6 +446,7 @@ agent-tools read
 
 ro ~/wiki
 rw ./generated
+hide ~/wiki/private
 ro-file ~/notes/context.md
 rw-file ./generated/result.json
 persist .codex
@@ -447,18 +465,21 @@ Relative paths are resolved from the project directory. Paths starting with
 Config and preset paths must be regular files rather than symlinks, and they
 must not be group- or world-writable.
 
-`ro` and `rw` bind source directories must already exist. Directory bind paths
-may be symlinks. Limen resolves the host source while preserving access through
+When an `ro` or `rw` bind source directory is missing, Limen warns and asks
+whether to create it, ignore that bind, or stop. Creating it is the default.
+Without a terminal, Limen automatically takes that default so automated runs
+continue. Directory bind paths may be symlinks. Limen resolves the host source
+while preserving access through
 the configured path inside the sandbox. When the sandbox exposes the host
 symlink, Limen binds its resolved target; when a hidden HOME masks the symlink,
 Limen creates and binds the configured destination instead. The project-config
 startup summary shows the resolved host source beneath such entries. `ro-file`
-and `rw-file` sources must be existing regular files and cannot be symlinks. If
-a bind path from a config or preset file is missing, the error includes the
-source file and line:
+and `rw-file` sources must be existing regular files and cannot be symlinks.
+For missing config or preset directory binds, the warning includes the source
+file and line:
 
 ```text
-limen: preset bind source is not an available directory: /old/path (from /home/user/.config/limen/presets/pi:3)
+limen: warning: bind directory is not available: /old/path (from /home/user/.config/limen/presets/pi:3)
 ```
 
 Supported directives:
@@ -479,6 +500,7 @@ no-host-root
 
 ro DIR
 rw DIR
+hide DIR
 ro-file FILE
 rw-file FILE
 persist HOME_RELATIVE_PATH
@@ -495,10 +517,11 @@ CLI options
 ```
 
 Later layers override earlier scalar settings such as `profile`, `home`,
-`host-root`, `agent-tools`, and `ssh-dir`. Directory binds, file binds, and
-persist directives are additive. File binds are applied after directory binds,
-so a file bind can narrow or widen access to that exact file inside a bound
-directory. If the same file is listed both ways, read-only wins.
+`host-root`, `agent-tools`, and `ssh-dir`. Directory binds, hidden directories,
+file binds, and persist directives are additive. Hidden directories are applied
+after directory binds, and file binds are applied after hidden directories. A
+file bind can therefore expose one file inside an otherwise hidden directory.
+If the same file is listed both ways, read-only wins.
 
 ## Project Config
 

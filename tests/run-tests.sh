@@ -8,6 +8,7 @@ tmp="$(mktemp -d)"
 runtime_file=""
 runtime_bind_root=""
 runtime_bind_pid=""
+runtime_hidden_root=""
 cleanup() {
   if [[ -n "$runtime_bind_pid" ]]; then
     kill "$runtime_bind_pid" 2>/dev/null || true
@@ -19,6 +20,9 @@ cleanup() {
   fi
   if [[ -n "$runtime_bind_root" ]]; then
     rm -rf "$runtime_bind_root"
+  fi
+  if [[ -n "$runtime_hidden_root" ]]; then
+    rm -rf "$runtime_hidden_root"
   fi
 }
 trap cleanup EXIT
@@ -73,6 +77,11 @@ run_limen() {
   HOME="$home" XDG_CONFIG_HOME="$xdg_config" XDG_STATE_HOME="$xdg_state" XDG_DATA_HOME="$xdg_data" "$LIMEN" "$@"
 }
 
+run_limen_no_tty() {
+  setsid env HOME="$home" XDG_CONFIG_HOME="$xdg_config" XDG_STATE_HOME="$xdg_state" XDG_DATA_HOME="$xdg_data" \
+    "$LIMEN" "$@" </dev/null
+}
+
 run_dry() {
   run_limen --no-project-config -n -C "$project" "$@"
 }
@@ -94,6 +103,7 @@ assert_contains "$help" "init [--ssh]" "help includes init"
 assert_contains "$help" "--version" "help includes version"
 assert_contains "$help" "--ro-file FILE..." "help includes read-only files"
 assert_contains "$help" "--rw-file FILE..." "help includes writable files"
+assert_contains "$help" "--hide DIR..." "help includes hidden directories"
 
 version="$(run_limen --version)"
 [[ "$version" == "limen 0.1.0" ]] || fail "version output"
@@ -107,6 +117,7 @@ assert_contains "$init_output" "created .limen/config" "init creates config"
 [[ -d "$init_project/.limen/presets" ]] || fail "init presets dir exists"
 [[ ! -e "$init_project/.limen/ssh" ]] || fail "init does not create ssh by default"
 assert_contains "$(cat "$init_project/.limen/config")" "ro-file ~/notes/context.md" "init config documents file binds"
+assert_contains "$(cat "$init_project/.limen/config")" "hide ~/wiki/private" "init config documents hidden directories"
 ok "init keeps ssh unchanged"
 
 migrate_project="$tmp/migrate-project"
@@ -190,6 +201,16 @@ bind_alias_cmd="$(run_dry --rw "$rw_dir" --ro "$ro_dir" -- bash)"
 assert_contains "$bind_alias_cmd" "$rw_dir -> $rw_dir" "writable bind alias"
 assert_contains "$bind_alias_cmd" "$ro_dir -> $ro_dir" "read-only bind alias"
 
+missing_rw_dir="$tmp/missing-rw"
+missing_ro_dir="$tmp/missing-ro"
+missing_bind_cmd="$(run_limen_no_tty --no-project-config --dry-run -C "$project" \
+  --rw "$missing_rw_dir" --ro "$missing_ro_dir" -- bash 2>&1)"
+assert_contains "$missing_bind_cmd" "warning: bind directory is not available: $missing_rw_dir" "missing writable bind warning"
+assert_contains "$missing_bind_cmd" "warning: bind directory is not available: $missing_ro_dir" "missing read-only bind warning"
+[[ -d "$missing_rw_dir" ]] || fail "missing writable bind created without tty"
+[[ -d "$missing_ro_dir" ]] || fail "missing read-only bind created without tty"
+ok "missing binds default to create without tty"
+
 directory_bind_target="$tmp/directory-bind-target"
 rw_directory_link="$home/rw-directory-link"
 ro_directory_link="$home/ro-directory-link"
@@ -221,6 +242,25 @@ assert_contains "$file_bind_cmd" "Read-only host files:" "read-only file heading
 assert_contains "$file_bind_cmd" "$ro_file -> $ro_file" "read-only file bind"
 assert_contains "$file_bind_cmd" "$ro_file_two -> $ro_file_two" "multiple read-only file binds"
 
+hidden_dir="$tmp/hidden"
+hidden_ro_file="$hidden_dir/allowed-read-only"
+hidden_rw_file="$hidden_dir/allowed-read-write"
+hidden_denied_file="$hidden_dir/denied"
+mkdir -p "$hidden_dir"
+printf 'read only\n' > "$hidden_ro_file"
+printf 'read write\n' > "$hidden_rw_file"
+printf 'denied\n' > "$hidden_denied_file"
+hidden_cmd="$(run_dry --hide "$hidden_dir" --ro-file "$hidden_ro_file" --rw-file "$hidden_rw_file" -- bash)"
+assert_contains "$hidden_cmd" "Hidden host paths:" "hidden paths heading"
+assert_contains "$hidden_cmd" "$hidden_dir" "hidden directory"
+assert_contains "$hidden_cmd" "$hidden_ro_file -> $hidden_ro_file" "file exposed inside hidden directory"
+
+missing_hidden_dir="$tmp/missing-hidden"
+if missing_hidden_cmd="$(run_dry --hide "$missing_hidden_dir" -- bash 2>&1)"; then
+  fail "missing hidden directory rejected"
+fi
+assert_contains "$missing_hidden_cmd" "hidden path is not a directory: $missing_hidden_dir" "missing hidden directory rejected"
+
 if invalid_file_bind_cmd="$(run_dry --rw-file "$rw_dir" -- bash 2>&1)"; then
   fail "directory rejected as writable file"
 fi
@@ -240,6 +280,39 @@ fi
 assert_contains "$symlink_file_bind_cmd" "ro-file source must not be a symlink: $file_symlink" "symlink file bind rejected"
 
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1; then
+  runtime_hidden_root="$(mktemp -d "$ROOT/.limen-runtime-hidden.XXXXXX")"
+  runtime_hidden_ro_file="$runtime_hidden_root/allowed-read-only"
+  runtime_hidden_rw_file="$runtime_hidden_root/allowed-read-write"
+  runtime_hidden_denied_file="$runtime_hidden_root/denied"
+  printf 'read only\n' > "$runtime_hidden_ro_file"
+  printf 'read write\n' > "$runtime_hidden_rw_file"
+  printf 'denied\n' > "$runtime_hidden_denied_file"
+
+  run_limen --no-project-config -C "$ROOT" --hide "$runtime_hidden_root" \
+    --ro-file "$runtime_hidden_ro_file" --rw-file "$runtime_hidden_rw_file" -- \
+    /bin/sh -c 'test -f "$1" && test -f "$2" && test ! -e "$3"' \
+    sh "$runtime_hidden_ro_file" "$runtime_hidden_rw_file" "$runtime_hidden_denied_file"
+  ok "hidden directory file exceptions"
+
+  if run_limen --no-project-config -C "$ROOT" --hide "$runtime_hidden_root" -- \
+    /bin/sh -c 'touch "$1/new"' sh "$runtime_hidden_root" >/dev/null 2>&1; then
+    fail "hidden directory is read-only"
+  fi
+  ok "hidden directory is read-only"
+
+  if run_limen --no-project-config -C "$ROOT" --hide "$runtime_hidden_root" \
+    --ro-file "$runtime_hidden_ro_file" -- /bin/sh -c 'printf changed > "$1"' \
+    sh "$runtime_hidden_ro_file" >/dev/null 2>&1; then
+    fail "read-only exception inside hidden directory"
+  fi
+  [[ "$(cat "$runtime_hidden_ro_file")" == "read only" ]] || fail "hidden read-only exception unchanged"
+  ok "hidden directory read-only file exception"
+
+  run_limen --no-project-config -C "$ROOT" --hide "$runtime_hidden_root" \
+    --rw-file "$runtime_hidden_rw_file" -- /bin/sh -c 'printf changed > "$1"' sh "$runtime_hidden_rw_file"
+  [[ "$(cat "$runtime_hidden_rw_file")" == "changed" ]] || fail "hidden writable exception updated"
+  ok "hidden directory writable file exception"
+
   runtime_file="$(mktemp "$ROOT/.limen-runtime-file.XXXXXX")"
   printf 'before\n' > "$runtime_file"
   run_limen --no-project-config -C "$ROOT" --rw-file "$runtime_file" -- \
@@ -334,6 +407,7 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   [[ "$inherited_environment_output" == "visible" ]] || fail "environment inherited"
   ok "environment inherited"
 else
+  ok "hidden directory runtime checks skipped"
   ok "file bind runtime checks skipped"
   ok "hidden home directory symlink runtime bind skipped"
   ok "visible home directory symlink concurrent runtime binds skipped"
@@ -388,12 +462,18 @@ mkdir -p "$generated_target"
 ln -s "$generated_target" "$generated_link"
 project_input="$project/input.txt"
 project_output="$project/output.txt"
+project_private="$project/private"
+project_private_file="$project_private/allowed.txt"
+mkdir -p "$project_private"
 printf 'input\n' > "$project_input"
 printf 'output\n' > "$project_output"
+printf 'allowed\n' > "$project_private_file"
 cat > "$project/.limen" <<'PROJECT_CONFIG'
 rw ./generated
 rw ./generated-link
+hide ./private
 ro-file ./input.txt
+ro-file ./private/allowed.txt
 rw-file ./output.txt
 PROJECT_CONFIG
 project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"
@@ -401,8 +481,11 @@ assert_contains "$project_config_cmd" "$generated -> $generated" "project config
 assert_contains "$project_config_cmd" "$generated_target -> $generated_target" "visible project directory symlink uses resolved mountpoint"
 assert_not_contains "$project_config_cmd" "$generated_target -> $generated_link" "visible project directory symlink is not a mountpoint"
 assert_contains "$project_config_cmd" "resolved host source: $generated_target" "project config reports directory symlink source"
+assert_contains "$project_config_cmd" "Hidden host paths:" "project config hidden directory heading"
+assert_contains "$project_config_cmd" "$project_private" "project config hidden directory"
 assert_contains "$project_config_cmd" "Read-only files:" "project config read-only file prompt"
 assert_contains "$project_config_cmd" "$project_input -> $project_input" "project config read-only file"
+assert_contains "$project_config_cmd" "$project_private_file -> $project_private_file" "project config hidden file exception"
 assert_contains "$project_config_cmd" "Read-write files:" "project config writable file prompt"
 assert_contains "$project_config_cmd" "$project_output -> $project_output" "project config writable file"
 
@@ -464,10 +547,10 @@ cat > "$project/.limen/config" <<'PROJECT_CONFIG'
 # Missing bind source should report this file and line.
 rw ./missing-from-project-config
 PROJECT_CONFIG
-if missing_project_config_cmd="$(run_limen --yes-project-config --dry-run -C "$project" -- bash 2>&1)"; then
-  fail "missing project config bind rejected"
-fi
-assert_contains "$missing_project_config_cmd" "project config bind source is not an available directory: $project/missing-from-project-config (from $project/.limen/config:2)" "missing project config bind location"
+missing_project_config_cmd="$(run_limen_no_tty --yes-project-config --dry-run -C "$project" -- bash 2>&1)"
+assert_contains "$missing_project_config_cmd" "warning: bind directory is not available: $project/missing-from-project-config (from $project/.limen/config:2)" "missing project config bind location"
+[[ -d "$project/missing-from-project-config" ]] || fail "missing project config bind created"
+ok "missing project config bind defaults to create without tty"
 cat > "$project/.limen/config" <<'PROJECT_CONFIG'
 # Missing file source should report this file and line.
 ro-file ./missing-file-from-project-config
@@ -511,9 +594,9 @@ ro ~/missing-from-user-preset
 ---
 bash
 PRESET
-if missing_preset_cmd="$(run_limen --no-project-config --dry-run -C "$project" -p missing-bind 2>&1)"; then
-  fail "missing preset bind rejected"
-fi
-assert_contains "$missing_preset_cmd" "preset bind source is not an available directory: $home/missing-from-user-preset (from $xdg_config/limen/presets/missing-bind:2)" "missing preset bind location"
+missing_preset_cmd="$(run_limen_no_tty --no-project-config --dry-run -C "$project" -p missing-bind 2>&1)"
+assert_contains "$missing_preset_cmd" "warning: bind directory is not available: $home/missing-from-user-preset (from $xdg_config/limen/presets/missing-bind:2)" "missing preset bind location"
+[[ -d "$home/missing-from-user-preset" ]] || fail "missing preset bind created"
+ok "missing preset bind defaults to create without tty"
 
 printf 'all tests passed\n'

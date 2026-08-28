@@ -5,7 +5,7 @@
 
 profile local
 
-# Create these directories before uncommenting their binds.
+# Missing bind directories offer to be created when the preset is used.
 # rw ~/tmp
 # ro ~/wiki
 

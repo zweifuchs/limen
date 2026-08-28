@@ -96,7 +96,9 @@ Config and preset files support comments. Blank lines and lines starting with
 rw ./generated  # writable build output
 ```
 
-`ro` and `rw` source directories must already exist. Use `ro-file` or `rw-file`
-for an existing regular file; file sources cannot be symlinks. Missing bind
-paths from config or preset files are reported with the source file and line
-number.
+Missing `ro` and `rw` source directories prompt to create (the default), ignore,
+or stop. Use `ro-file` or `rw-file` for an existing regular file; file sources
+cannot be symlinks. Missing directory binds from config or preset files are
+reported with the source file and line number. Use `hide DIR` to replace an
+existing directory with an empty read-only view; a later `ro-file` or `rw-file`
+directive can expose a selected file inside it.

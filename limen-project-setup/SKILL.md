@@ -1,6 +1,6 @@
 ---
 name: limen-project-setup
-description: Analyze a project and create, audit, or update its project-local Limen setup. Use when asked to design, generate, revise, or validate .limen, .limen/config, .limen/presets, project-local presets with default commands, or a complete .limen/ directory, including deciding ro/rw/ro-file/rw-file/persist/profile/net/workspace/agent-tools directives and whether project-local SSH should be configured with ssh-dir .limen/ssh.
+description: Analyze a project and create, audit, or update its project-local Limen setup. Use when asked to design, generate, revise, or validate .limen, .limen/config, .limen/presets, project-local presets with default commands, or a complete .limen/ directory, including deciding ro/rw/hide/ro-file/rw-file/persist/profile/net/workspace/agent-tools directives and whether project-local SSH should be configured with ssh-dir .limen/ssh.
 ---
 
 # Limen Project Setup
@@ -42,7 +42,7 @@ needed.
      shown to the user before writing.
    - Find nested `.limen` files, `.limen/config` files, and `.limen/presets/*`
      under the project. Read directive lines and extract referenced `ro`, `rw`,
-     `ro-file`, `rw-file`, `ssh-dir`, and `agent-tools-dir` paths.
+     `hide`, `ro-file`, `rw-file`, `ssh-dir`, and `agent-tools-dir` paths.
    - Group nested Limen references as internal, external, missing, and
      sensitive/dangerous. Surface them even when they are already visible inside
      the project, because their referenced paths may not be visible to the
@@ -53,8 +53,8 @@ needed.
      `known_hosts` filenames when helpful. Never print, copy, inspect, or infer
      private key contents.
    - Present the grouped visibility map before proposing final directives. The
-     user has the last say on whether each candidate becomes `ro`, `rw`, an
-     SSH choice, or ignored.
+     user has the last say on whether each candidate becomes `ro`, `rw`, `hide`,
+     an SSH choice, or ignored.
 
 3. Infer access needs conservatively:
    - Project source itself normally does not need an explicit `rw` directive;
@@ -65,6 +65,13 @@ needed.
      profile.
    - Add `ro DIR` for external reference material the agent should inspect but
      not modify, such as docs, notes, model files, or shared local resources.
+   - Add `hide DIR` to mask an existing sensitive subdirectory of an otherwise
+     exposed directory, such as `ro ~/wiki` plus `hide ~/wiki/private`. The
+     hidden directory appears empty and read-only. Hidden directories are
+     applied after directory binds, and file binds after hidden directories, so
+     a later `ro-file` or `rw-file` can expose selected files inside it.
+     Hiding is path-based: if the same host directory is reachable through
+     another path or an additional bind, hide that path separately.
    - Add `ro-file FILE` when only one existing regular file is needed and its
      containing directory should remain hidden.
    - Add `rw-file FILE` only for direct in-place updates to one existing regular
@@ -89,7 +96,8 @@ needed.
      look like generated output, caches, build artifacts, or deliberately
      writable work areas.
    - For unknown external symlink targets or nested Limen references, ask the
-     user to choose `ro`, `rw`, `ro-file`, `rw-file`, or ignore as applicable.
+     user to choose `ro`, `rw`, `hide`, `ro-file`, `rw-file`, or ignore as
+     applicable.
 
 4. Evaluate SSH explicitly:
    - Do not assume `.limen/ssh` should be used just because the directory exists.
@@ -114,17 +122,23 @@ needed.
      sensitive material, or requires creating/deleting/moving non-Limen project
      files.
    - For ambiguous items, present a short proposed config and explain each
-     `ro`, `rw`, `ro-file`, `rw-file`, `persist`, `profile`, `cwd`, `home`,
-     `net`, `workspace`, `agent-tools`, and `ssh-dir` directive.
+     `ro`, `rw`, `hide`, `ro-file`, `rw-file`, `persist`, `profile`, `cwd`,
+     `home`, `net`, `workspace`, `agent-tools`, and `ssh-dir` directive.
    - Do not write ambiguous external symlink targets, nested Limen references,
-     or SSH choices until the user has selected `ro`, `rw`, SSH mode, or ignore.
+     or SSH choices until the user has selected `ro`, `rw`, `hide`, SSH mode, or
+     ignore.
    - Mark uncertain items as questions instead of guessing.
 
 6. Write using Limen directive syntax:
    - Keep comments short and useful.
    - Do not use removed argv-style preset syntax.
-   - Ensure every `ro` and `rw` source directory exists before writing it, or ask
-     whether to create it.
+   - Missing `ro` and `rw` source directories no longer hard-fail: Limen warns
+     and offers to create it (the default), ignore the bind, or stop. Without a
+     terminal, Limen takes the create default automatically. Still prefer
+     existing directories, or state explicitly that a missing directory will be
+     created when the config is used.
+   - Ensure every `hide` target is an existing directory; Limen rejects missing
+     hidden paths.
    - Ensure every `ro-file` and `rw-file` source is an existing regular file and
      not a symlink. Do not create a missing file without explicit user approval.
    - Prefer relative paths for project-local directories, such as
@@ -149,6 +163,10 @@ needed.
      is also useful.
    - Use `lm --yes-project-config --dry-run -- true` only when the current shell
      resolves `lm`.
+   - Check the dry-run output for the `Hidden host paths:` section when `hide`
+     directives are configured.
+   - Note that a non-interactive dry run creates missing `ro`/`rw` bind
+     directories automatically; mention that side effect when it occurs.
    - If dangerous project binds are intentionally configured, explain why and use
      `limen --allow-dangerous-project-config --dry-run` only after the user has
      agreed.
@@ -163,10 +181,10 @@ When presenting visibility before final config, use this compact structure:
 Agent visibility map:
 
 External symlink targets:
-- path -> target: suggested ro|rw|ro-file|rw-file|ignore, reason
+- path -> target: suggested ro|rw|hide|ro-file|rw-file|ignore, reason
 
 Nested Limen references:
-- file:line directive target: suggested ro|rw|ro-file|rw-file|ignore, reason
+- file:line directive target: suggested ro|rw|hide|ro-file|rw-file|ignore, reason
 
 SSH availability:
 - shared agent SSH: present|missing, visible identities/files
@@ -174,7 +192,7 @@ SSH availability:
 - real host SSH: present|missing, use only with explicit approval
 
 Questions:
-- Choose ro, rw, ro-file, rw-file, or ignore for ...
+- Choose ro, rw, hide, ro-file, rw-file, or ignore for ...
 ```
 
 When proposing before writing, use this compact structure:
@@ -214,6 +232,7 @@ no-host-root
 
 ro DIR
 rw DIR
+hide DIR
 ro-file FILE
 rw-file FILE
 persist HOME_RELATIVE_PATH
