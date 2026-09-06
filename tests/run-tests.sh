@@ -207,9 +207,10 @@ missing_bind_cmd="$(run_limen_no_tty --no-project-config --dry-run -C "$project"
   --rw "$missing_rw_dir" --ro "$missing_ro_dir" -- bash 2>&1)"
 assert_contains "$missing_bind_cmd" "warning: bind directory is not available: $missing_rw_dir" "missing writable bind warning"
 assert_contains "$missing_bind_cmd" "warning: bind directory is not available: $missing_ro_dir" "missing read-only bind warning"
-[[ -d "$missing_rw_dir" ]] || fail "missing writable bind created without tty"
-[[ -d "$missing_ro_dir" ]] || fail "missing read-only bind created without tty"
-ok "missing binds default to create without tty"
+[[ ! -e "$missing_rw_dir" ]] || fail "dry run created missing writable bind"
+[[ ! -e "$missing_ro_dir" ]] || fail "dry run created missing read-only bind"
+assert_contains "$missing_bind_cmd" "would create bind directory: $missing_rw_dir" "dry run reports planned creation"
+ok "dry run leaves missing binds absent"
 
 directory_bind_target="$tmp/directory-bind-target"
 rw_directory_link="$home/rw-directory-link"
@@ -217,14 +218,45 @@ ro_directory_link="$home/ro-directory-link"
 mkdir -p "$directory_bind_target"
 ln -s "$directory_bind_target" "$rw_directory_link"
 ln -s "$directory_bind_target" "$ro_directory_link"
-directory_symlink_bind_cmd="$(run_dry --rw "$rw_directory_link" --ro "$ro_directory_link" -- bash)"
+directory_symlink_bind_cmd="$(run_dry --rw "$rw_directory_link" -- bash)"
 assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $rw_directory_link" "writable directory symlink keeps destination"
+assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $directory_bind_target" "writable directory symlink exposes canonical target"
+assert_contains "$directory_symlink_bind_cmd" "rw $rw_directory_link -> $directory_bind_target [CLI]" "symlink startup summary includes mode and source"
+directory_symlink_bind_cmd="$(run_dry --ro "$ro_directory_link" -- bash)"
 assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $ro_directory_link" "read-only directory symlink keeps destination"
+assert_contains "$directory_symlink_bind_cmd" "$directory_bind_target -> $directory_bind_target" "read-only directory symlink exposes canonical target"
+ln -s rw-directory-link "$home/chained-directory-link"
+chained_symlink_cmd="$(run_dry --rw "$home/chained-directory-link" -- bash)"
+assert_contains "$chained_symlink_cmd" "$directory_bind_target -> $home/chained-directory-link" 'relative symlink chain resolves to final target'
 
-visible_directory_symlink_bind_cmd="$(run_dry --home read --rw "$rw_directory_link" --ro "$ro_directory_link" -- bash)"
+visible_directory_symlink_bind_cmd="$(run_dry --home read --rw "$rw_directory_link" -- bash)"
 assert_contains "$visible_directory_symlink_bind_cmd" "$directory_bind_target -> $directory_bind_target" "visible directory symlink uses resolved mountpoint"
 assert_not_contains "$visible_directory_symlink_bind_cmd" "$directory_bind_target -> $rw_directory_link" "visible writable directory symlink is not a mountpoint"
 assert_not_contains "$visible_directory_symlink_bind_cmd" "$directory_bind_target -> $ro_directory_link" "visible read-only directory symlink is not a mountpoint"
+
+for conflicting_path in "$directory_bind_target" "$ro_directory_link"; do
+  if conflict_output="$(run_dry --rw "$rw_directory_link" --ro "$conflicting_path" -- bash 2>&1)"; then
+    fail 'opposite modes for symlink target accepted'
+  fi
+  assert_contains "$conflict_output" 'conflicting symlink permissions:' 'symlink target mode conflict rejected'
+done
+mkdir -p "$directory_bind_target/private"
+printf 'protected\n' > "$directory_bind_target/private/file"
+for dir_mode in rw ro; do
+  file_mode=ro
+  [[ "$dir_mode" != ro ]] || file_mode=rw
+  if conflict_output="$(run_dry "--$dir_mode" "$rw_directory_link" \
+    "--$file_mode-file" "$directory_bind_target/private/file" -- bash 2>&1)"; then
+    fail 'opposite file mode inside symlink target accepted'
+  fi
+  assert_contains "$conflict_output" 'conflicting symlink and file permissions:' 'symlink file permission conflict rejected'
+done
+for hidden_path in "$rw_directory_link" "$directory_bind_target" "$directory_bind_target/private"; do
+  if conflict_output="$(run_dry --rw "$rw_directory_link" --hide "$hidden_path" -- bash 2>&1)"; then
+    fail 'hide overlapping symlink accepted'
+  fi
+  assert_contains "$conflict_output" 'conflicting symlink and hide:' 'symlink hide conflict rejected'
+done
 
 rw_file="$tmp/rw-file"
 rw_file_two="$tmp/rw file two"
@@ -363,6 +395,29 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   [[ "$(cat "$runtime_bind_target/result")" == "through-link" ]] || fail "project config directory symlink runtime bind"
   ok "hidden home directory symlink runtime bind"
 
+  symlink_runtime_dirs=(/usr /bin /lib)
+  [[ ! -e /lib64 ]] || symlink_runtime_dirs+=(/lib64)
+  for symlink_home in hidden read; do
+    for symlink_root in read none; do
+      symlink_runtime_args=(--no-project-config --home "$symlink_home" --host-root "$symlink_root"
+        --agent-tools none -C "$runtime_bind_project")
+      if [[ "$symlink_root" == none ]]; then
+        symlink_runtime_args+=(--ro "${symlink_runtime_dirs[@]}")
+      fi
+      HOME="$runtime_bind_home" XDG_CONFIG_HOME="$runtime_bind_home/.config" \
+        XDG_STATE_HOME="$runtime_bind_home/.local/state" XDG_DATA_HOME="$runtime_bind_home/.local/share" \
+        "$LIMEN" "${symlink_runtime_args[@]}" --rw "$runtime_bind_link" -- \
+        /bin/sh -c 'printf same > "$1/both-paths"; test "$(cat "$2/both-paths")" = same; printf updated > "$2/both-paths"; test "$(cat "$1/both-paths")" = updated' \
+        sh "$runtime_bind_link" "$runtime_bind_target"
+      HOME="$runtime_bind_home" XDG_CONFIG_HOME="$runtime_bind_home/.config" \
+        XDG_STATE_HOME="$runtime_bind_home/.local/state" XDG_DATA_HOME="$runtime_bind_home/.local/share" \
+        "$LIMEN" "${symlink_runtime_args[@]}" --ro "$runtime_bind_link" -- \
+        /bin/sh -c 'for p in "$1" "$2"; do test "$(cat "$p/both-paths")" = updated || exit 1; if (printf denied > "$p/both-paths") 2>/dev/null; then exit 1; fi; done' \
+        sh "$runtime_bind_link" "$runtime_bind_target"
+      ok "both symlink paths enforce rw and ro (home $symlink_home, root $symlink_root)"
+    done
+  done
+
   HOME="$runtime_bind_home" \
     XDG_CONFIG_HOME="$runtime_bind_home/.config" \
     XDG_STATE_HOME="$runtime_bind_home/.local/state" \
@@ -386,6 +441,22 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   runtime_bind_pid=""
   [[ "$(cat "$runtime_bind_target/concurrent")" == "concurrent" ]] || fail "concurrent visible symlink directory bind"
   ok "visible home directory symlink concurrent runtime binds"
+
+  ln -s "$runtime_bind_target" "$runtime_bind_home/.tools"
+  for tools_home_mode in hidden read; do
+    tools_output="$(HOME="$runtime_bind_home" \
+      XDG_CONFIG_HOME="$runtime_bind_home/.config" \
+      XDG_STATE_HOME="$runtime_bind_home/.local/state" \
+      XDG_DATA_HOME="$runtime_bind_home/.local/share" \
+      "$LIMEN" --no-project-config --home "$tools_home_mode" -C "$runtime_bind_project" -- \
+      /bin/sh -c 'cat "$HOME/.tools/result"')"
+    [[ "$tools_output" == through-link ]] || fail "symlinked .tools runtime ($tools_home_mode)"
+    ok "symlinked .tools runtime ($tools_home_mode)"
+  done
+
+  run_limen_no_tty --no-project-config -C "$ROOT" --rw "$missing_rw_dir" --ro "$missing_ro_dir" -- true
+  [[ -d "$missing_rw_dir" && -d "$missing_ro_dir" ]] || fail "normal launch creates missing binds"
+  ok "normal launch creates missing binds after validation"
 
   host_root_runtime_binds=(/usr /bin /lib)
   if [[ -e /lib64 ]]; then
@@ -549,8 +620,8 @@ rw ./missing-from-project-config
 PROJECT_CONFIG
 missing_project_config_cmd="$(run_limen_no_tty --yes-project-config --dry-run -C "$project" -- bash 2>&1)"
 assert_contains "$missing_project_config_cmd" "warning: bind directory is not available: $project/missing-from-project-config (from $project/.limen/config:2)" "missing project config bind location"
-[[ -d "$project/missing-from-project-config" ]] || fail "missing project config bind created"
-ok "missing project config bind defaults to create without tty"
+[[ ! -e "$project/missing-from-project-config" ]] || fail "dry run created project config bind"
+ok "dry run leaves missing project config bind absent"
 cat > "$project/.limen/config" <<'PROJECT_CONFIG'
 # Missing file source should report this file and line.
 ro-file ./missing-file-from-project-config
@@ -596,7 +667,90 @@ bash
 PRESET
 missing_preset_cmd="$(run_limen_no_tty --no-project-config --dry-run -C "$project" -p missing-bind 2>&1)"
 assert_contains "$missing_preset_cmd" "warning: bind directory is not available: $home/missing-from-user-preset (from $xdg_config/limen/presets/missing-bind:2)" "missing preset bind location"
-[[ -d "$home/missing-from-user-preset" ]] || fail "missing preset bind created"
-ok "missing preset bind defaults to create without tty"
+[[ ! -e "$home/missing-from-user-preset" ]] || fail "dry run created preset bind"
+ok "dry run leaves missing preset bind absent"
+
+audit_project="$tmp/audit-project"
+mkdir -p "$audit_project/.limen/presets" "$audit_project/nested" "$tmp/audit-config/limen"
+printf 'rw %s\n' "$audit_project/nested" > "$tmp/audit-config/limen/config"
+printf 'ro %s\n' "$audit_project/nested" > "$audit_project/.limen/config"
+printf 'rw %s\n' "$audit_project/nested" > "$audit_project/.limen/presets/audit"
+audit_output="$(XDG_CONFIG_HOME="$tmp/audit-config" HOME="$home" \
+  XDG_STATE_HOME="$xdg_state" XDG_DATA_HOME="$xdg_data" \
+  "$LIMEN" --yes-project-config -n -C "$audit_project" -p audit \
+  --home write --rw "$audit_project/nested" -- bash)"
+assert_contains "$audit_output" "rw $audit_project/nested -> $audit_project/nested [global config $tmp/audit-config/limen/config]" 'global bind provenance survives duplicate paths'
+assert_contains "$audit_output" "ro $audit_project/nested -> $audit_project/nested [project config $audit_project/.limen/config]" 'project bind provenance'
+assert_contains "$audit_output" "rw $audit_project/nested -> $audit_project/nested [project preset $audit_project/.limen/presets/audit]" 'preset bind provenance survives duplicate paths'
+assert_contains "$audit_output" "rw $audit_project/nested -> $audit_project/nested [CLI]" 'CLI bind provenance'
+assert_contains "$audit_output" "Writable host paths:"$'\n'"  $home -> $home" 'writable HOME appears in writable path list'
+assert_contains "$audit_output" "$audit_project/nested overrides earlier access within" 'nested mount overlap explained'
+assert_contains "$audit_output" "$audit_project/nested covers earlier mount" 'duplicate mount replacement explained'
+assert_contains "$audit_output" '/tmp covers earlier mount' 'later scratch mount shadowing explained'
+root_overlap_output="$(run_limen --no-project-config -n -C "$audit_project" --rw / -- bash)"
+assert_contains "$root_overlap_output" '/ covers earlier mount' 'explicit root bind overlap explained'
+
+printf 'rw %s\n' "$tmp/unapproved-directory" > "$audit_project/.limen/config"
+if run_limen_no_tty -C "$audit_project" -- bash >/dev/null 2>&1; then
+  fail 'unapproved missing bind must be rejected'
+fi
+[[ ! -e "$tmp/unapproved-directory" ]] || fail 'unapproved config created directory'
+ok 'unapproved config does not create directory'
+if run_limen_no_tty --no-project-config -C "$audit_project" \
+  --rw "$tmp/invalid-launch-directory" --ro-file "$tmp/nonexistent-file" -- bash >/dev/null 2>&1; then
+  fail 'invalid file bind must be rejected'
+fi
+[[ ! -e "$tmp/invalid-launch-directory" ]] || fail 'invalid launch created directory'
+ok 'invalid launch does not create pending directory'
+
+fresh_output="$(HOME="$home" XDG_CONFIG_HOME="$tmp/fresh-config" \
+  XDG_STATE_HOME="$tmp/fresh-state" XDG_DATA_HOME="$tmp/fresh-data" \
+  "$LIMEN" --no-project-config -n -C "$audit_project" --persist .example \
+  --rw "$tmp/fresh-bind" -- bash 2>&1)"
+[[ ! -e "$tmp/fresh-state" && ! -e "$tmp/fresh-data" && ! -e "$tmp/fresh-bind" ]] || fail 'dry run created host state'
+assert_contains "$fresh_output" 'would create bind directory:' 'fresh dry run reports creation without host state'
+
+policy_project="$tmp/policy-project"
+mkdir -p "$policy_project/.limen/presets"
+for policy_source in config preset; do
+  policy_args=()
+  policy_file="$policy_project/.limen/config"
+  if [[ "$policy_source" == "preset" ]]; then
+    policy_file="$policy_project/.limen/presets/policy"
+    policy_args=(-p policy)
+    : > "$policy_project/.limen/config"
+  fi
+  for directive in \
+    'home write' 'home read' 'real-ssh' 'profile local' 'profile external' \
+    'cwd write' 'host-root read' 'net on' 'agent-tools write' \
+    'agent-tools read' 'agent-tools-dir ~' 'agent another-agent'; do
+    printf '%s\n' "$directive" > "$policy_file"
+    for approval in prompt yes; do
+      approval_args=()
+      [[ "$approval" != "yes" ]] || approval_args=(--yes-project-config)
+      if policy_output="$(run_limen_no_tty --dry-run -C "$policy_project" \
+        "${policy_args[@]}" "${approval_args[@]}" -- bash 2>&1)"; then
+        fail "$policy_source $directive requires dangerous approval ($approval)"
+      fi
+      assert_contains "$policy_output" 'dangerous .limen settings were not accepted' \
+        "$policy_source $directive rejected ($approval)"
+    done
+    policy_output="$(run_limen_no_tty --dry-run -C "$policy_project" \
+      "${policy_args[@]}" --allow-dangerous-project-config -- bash 2>&1)"
+    assert_contains "$policy_output" 'Access-expanding settings (DANGEROUS):' \
+      "$policy_source $directive explicitly approved and reported"
+  done
+  printf '%s\n' 'profile locked' 'home hidden' 'cwd read' 'host-root none' \
+    'net off' 'agent-tools none' 'persist .safe' > "$policy_file"
+  policy_output="$(run_limen_no_tty --dry-run -C "$policy_project" "${policy_args[@]}" -- bash 2>&1)"
+  assert_contains "$policy_output" 'limen dry run' "$policy_source restrictive settings need no approval"
+  assert_not_contains "$policy_output" 'DANGEROUS' "$policy_source restrictive settings not dangerous"
+done
+
+cli_policy_output="$(run_limen_no_tty --no-project-config --dry-run -C "$policy_project" --home write -- bash)"
+assert_contains "$cli_policy_output" 'home: write' 'explicit CLI home access needs no project approval'
+printf '%s\n' 'home write' > "$xdg_config/limen/config"
+global_policy_output="$(run_limen_no_tty --no-project-config --dry-run -C "$policy_project" -- bash)"
+assert_contains "$global_policy_output" 'home: write' 'trusted global home access needs no project approval'
 
 printf 'all tests passed\n'

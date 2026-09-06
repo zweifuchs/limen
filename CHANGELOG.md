@@ -7,6 +7,25 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep dry runs free of filesystem changes and defer missing bind-directory
+  creation until policy approval and mount-plan validation finish.
+- Initialize the sandbox working directory before resolving symlinked
+  `~/.tools` mounts.
+- Include writable HOME in dry-run writable paths.
+- Require dangerous-config approval for project config and project preset
+  directives that broaden HOME, SSH, network, host-root, project, shared-tool,
+  or agent-state access, including when no explicit binds are present.
+
+### Added
+
+- Explicit directory symlinks grant the same access at the configured path
+  and canonical target, with startup summaries and validation of conflicting
+  directory, hide, and file permissions.
+- Dry-run mount order, permission provenance, and notices explaining
+  overlapping mounts and mounts covered by later parents.
+
 ## [0.1.0] - 2026-08-04
 
 ### Added

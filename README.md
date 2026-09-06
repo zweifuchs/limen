@@ -84,6 +84,15 @@ Before starting a command, `limen --dry-run` prints the resolved access plan.
 This makes the sandbox policy inspectable instead of hiding it behind a large
 command line.
 
+The report includes writable HOME access, the ordered mounts, and the source
+of each permission (defaults, environment, global config, project config,
+preset, or CLI). Overlap notices identify later mounts that replace access
+inside an earlier mount or cover it entirely. The grouped path lists show
+requested mounts; consult mount order and overlap notices for exceptions.
+For example, an explicit read-only child overrides a writable project, while
+a later scratch mount at `/tmp` covers earlier binds underneath `/tmp`.
+Dry runs never create bind directories, persistent state, SSH files, or tools.
+
 Limen is a process sandbox, not a virtual machine. It shares the host kernel,
 does not filter system calls, and leaves network access enabled by default. The
 default read-only host-root mount also allows broad read access outside the
@@ -468,13 +477,31 @@ must not be group- or world-writable.
 When an `ro` or `rw` bind source directory is missing, Limen warns and asks
 whether to create it, ignore that bind, or stop. Creating it is the default.
 Without a terminal, Limen automatically takes that default so automated runs
-continue. Directory bind paths may be symlinks. Limen resolves the host source
-while preserving access through
-the configured path inside the sandbox. When the sandbox exposes the host
-symlink, Limen binds its resolved target; when a hidden HOME masks the symlink,
-Limen creates and binds the configured destination instead. The project-config
-startup summary shows the resolved host source beneath such entries. `ro-file`
-and `rw-file` sources must be existing regular files and cannot be symlinks.
+continue. Directory creation is deferred until project policy is approved and
+the mount plan passes validation. During `--dry-run`, missing directories are
+reported as planned creations without prompting to create them or changing
+the filesystem; project-policy approval checks still apply.
+Explicit `ro` and `rw` directory paths may be symlinks. Limen resolves the
+complete chain and grants the same access at the configured path and at the
+canonical target. When the sandbox exposes the host symlink, the target mount
+is enough; when HOME hides the symlink, Limen additionally mounts the content
+at the configured path. Both paths refer to the same host files.
+
+Startup prints these mappings, including the access mode and config source,
+to stderr; dry runs include them in the report. For example, with
+`~/wiki -> /mnt/data/wiki`, `rw ~/wiki` grants write access through both paths.
+Targets of links inside that directory are not automatically granted access.
+The automatic `~/.tools` mount retains its existing behavior; these rules
+apply to explicitly configured directory binds.
+
+Conflicting explicit directory modes for overlapping resolved targets are
+rejected when a symlink is involved. Limen also rejects overlapping `hide`
+directives and opposite-mode file exceptions inside a symlink target, since
+otherwise one alias could bypass the restriction. Ordinary directory and file
+exceptions without symlink binds retain their existing behavior. Sensitive
+resolved targets in project config still require dangerous-config approval.
+`ro-file` and `rw-file` sources must be existing regular files and cannot
+themselves be symlinks.
 For missing config or preset directory binds, the warning includes the source
 file and line:
 
@@ -562,12 +589,22 @@ directory.
 
 Before applying project-local `ro`, `rw`, `ro-file`, `rw-file`, or `ssh-dir`
 directives from project config or a project preset, the wrapper prints the
-resolved paths and asks for confirmation. Project-local settings without any
-of those directives do not trigger a prompt. Sensitive locations such as `/`,
+resolved paths and asks for confirmation. Sensitive locations such as `/`,
 `~`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.kube`, Limen
 config/state/data directories, legacy Limen state, preset, tool, and SSH
 directories under `~/.agents`, `/etc`, and `/usr/local/bin` are marked dangerous
 and require typing `allow`.
+
+Project config and project presets also require typing `allow` for settings
+that can broaden access: `home read/write`, `profile local/external`,
+`cwd write`, `host-root read`, `net on`, `real-ssh`, `agent-tools read/write`,
+`agent-tools-dir`, and `agent`. This includes selecting another agent's state
+bucket or exposing a custom tools directory. These checks apply even if a
+later setting or CLI option overrides the directive. `--yes-project-config`
+does not approve these settings; use `--allow-dangerous-project-config` to
+accept them non-interactively. Restrictive settings and `persist` do not by
+themselves trigger a prompt. Global config, user presets, and explicit CLI
+settings are trusted and do not require project-config approval.
 
 Useful flags:
 

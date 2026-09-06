@@ -194,12 +194,14 @@ Options:
       Accept non-dangerous .limen binds without an interactive prompt.
 
   --allow-dangerous-project-config
-      Accept dangerous .limen binds without an interactive prompt.
+      Accept dangerous .limen binds and access-expanding settings without
+      an interactive prompt.
       This also accepts non-dangerous .limen binds.
 
   -n, --dry-run
       Print a readable sandbox plan and exit without running it.
-      Useful for auditing profiles, presets, .limen, and bind order.
+      Shows permission sources, mount order, and overlapping mounts.
+      Does not create directories or state; policy approval still applies.
 
   -h, --help
       Show this help text.
@@ -395,7 +397,7 @@ path_is_or_under() {
   local path="$1"
   local parent="$2"
 
-  [[ "$path" == "$parent" || "$path" == "$parent"/* ]]
+  [[ "$path" == "$parent" || "$path" == "${parent%/}"/* ]]
 }
 
 is_dangerous_project_bind() {
@@ -487,8 +489,14 @@ handle_missing_bind_dir() {
   printf '%s: warning: bind directory is not available: %s%s\n' \
     "$PROGRAM" "$path" "$detail" >&2
 
+  [[ ! -e "$path" ]] || die "bind path exists but is not a directory: $path"
+  if [[ "$DRY_RUN" == "1" ]]; then
+    printf '%s: would create bind directory: %s\n' "$PROGRAM" "$path" >&2
+    return 0
+  fi
+
   if ! { exec {tty_fd}<>/dev/tty; } 2>/dev/null; then
-    mkdir -p -- "$path" || die "could not create bind directory: $path"
+    PENDING_BIND_DIRS+=("$path")
     return 0
   fi
 
@@ -502,7 +510,7 @@ handle_missing_bind_dir() {
     case "$reply" in
       ''|c|C|create|Create)
         exec {tty_fd}>&-
-        mkdir -p -- "$path" || die "could not create bind directory: $path"
+        PENDING_BIND_DIRS+=("$path")
         return 0
         ;;
       i|I|ignore|Ignore)
@@ -584,6 +592,89 @@ print_bind_entries() {
   fi
 }
 
+collect_plan_mounts() {
+  local origin="$1"
+  local group="$2"
+  shift 2
+  local total=$# offset
+  local op src dest mode
+  while [[ $# -gt 0 ]]; do
+    offset=$((total - $#))
+    op="$1"
+    shift
+    case "$op" in
+      --bind|--ro-bind)
+        src="$1" dest="$2"
+        shift 2
+        mode=rw
+        [[ "$op" != "--ro-bind" ]] || mode=ro
+        ;;
+      --tmpfs|--dev|--proc)
+        src="" dest="$1" mode="$op"
+        shift
+        ;;
+      --dir|--remount-ro)
+        shift
+        continue
+        ;;
+      *) die "internal error: unexpected mount operation: $op" ;;
+    esac
+    PLAN_SOURCES+=("$src")
+    PLAN_DESTS+=("$dest")
+    PLAN_MODES+=("$mode")
+    PLAN_ORIGINS+=("${MOUNT_ORIGINS[$group|$offset]:-$origin}")
+  done
+}
+
+print_mount_plan() {
+  local profile_origin="${SETTING_ORIGINS[profile]:-default profile}"
+  local i j overlap=0 relation
+  PLAN_SOURCES=() PLAN_DESTS=() PLAN_MODES=() PLAN_ORIGINS=()
+  collect_plan_mounts "${SETTING_ORIGINS[host-root]:-default host root}" root "${HOST_ROOT_BIND_ARGS[@]}"
+  collect_plan_mounts "${SETTING_ORIGINS[home]:-$profile_origin}" home "${HOME_MOUNT_ARGS[@]}"
+  collect_plan_mounts "${SETTING_ORIGINS[cwd]:-$profile_origin}; project: ${SETTING_ORIGINS[project]:-CWD or PROJECT environment}" project "${PROJECT_BIND_ARGS[@]}"
+  collect_plan_mounts "automatic agent state; ${SETTING_ORIGINS[agent]:-command/default agent}" state "${LIMEN_STATE_BIND_ARGS[@]}"
+  collect_plan_mounts "${SETTING_ORIGINS[ssh-dir]:-default shared SSH}" ssh "${SSH_BIND_ARGS[@]}"
+  collect_plan_mounts "${SETTING_ORIGINS[agent-tools]:-default tools mode}; directory: ${SETTING_ORIGINS[agent-tools-dir]:-default tools directory}" tools "${AGENT_TOOLS_BIND_ARGS[@]}"
+  collect_plan_mounts "explicit bind" binds "${BIND_ARGS[@]}"
+  collect_plan_mounts "hidden directory (remounted read-only after file exceptions)" hides "${HIDE_ARGS[@]}"
+  collect_plan_mounts "explicit file bind" files "${FILE_BIND_ARGS[@]}"
+  collect_plan_mounts "automatic scratch/devices/proc" virtual --tmpfs /tmp --tmpfs /var/tmp --dev /dev --proc /proc
+
+  printf 'Mount order and permission sources:\n'
+  printf '  Later mounts replace earlier access at their destination.\n'
+  for i in "${!PLAN_DESTS[@]}"; do
+    printf '  %s. %s %s -> %s [%s]\n' "$((i + 1))" "${PLAN_MODES[$i]#--}" \
+      "${PLAN_SOURCES[$i]:-(virtual)}" "${PLAN_DESTS[$i]}" "${PLAN_ORIGINS[$i]}"
+  done
+  printf '  Hidden directories are finalized read-only; file exceptions keep their own mode.\n\n'
+
+  for i in "${!PLAN_DESTS[@]}"; do
+    for ((j = 0; j < i; j++)); do
+      # Every mount specializes the baseline root; listing those pairs adds
+      # noise without explaining conflicts between more specific mounts.
+      if [[ "$j" == "0" && "$HOST_ROOT_MODE" == "read" ]]; then
+        continue
+      fi
+      if path_is_or_under "${PLAN_DESTS[$j]}" "${PLAN_DESTS[$i]}"; then
+        relation="covers earlier mount"
+      elif path_is_or_under "${PLAN_DESTS[$i]}" "${PLAN_DESTS[$j]}"; then
+        relation="overrides earlier access within"
+      else
+        continue
+      fi
+      if [[ "$overlap" == "0" ]]; then
+        printf 'Overlapping mounts (excluding the baseline / mount):\n'
+        overlap=1
+      fi
+      printf '  #%s %s %s #%s %s\n' "$((i + 1))" "${PLAN_DESTS[$i]}" "$relation" "$((j + 1))" "${PLAN_DESTS[$j]}"
+    done
+  done
+  if [[ "$overlap" == "0" ]]; then
+    printf 'Overlapping mounts: none beyond the baseline / mount.\n'
+  fi
+}
+
 print_dry_run() {
   local network_status="enabled"
 
@@ -603,6 +694,10 @@ print_dry_run() {
   printf '  agent: %s\n' "$AGENT_NAME"
   printf '  network: %s\n' "$network_status"
   printf '  host root: %s\n' "$HOST_ROOT_MODE"
+  printf '  policy sources: profile [%s], HOME [%s], network [%s], host root [%s]\n' \
+    "${SETTING_ORIGINS[profile]:-default}" \
+    "${SETTING_ORIGINS[home]:-${SETTING_ORIGINS[profile]:-default profile}}" \
+    "${SETTING_ORIGINS[net]:-default}" "${SETTING_ORIGINS[host-root]:-default}"
   printf '  working directory: %s\n' "$CWD_MOUNT_PATH"
   if [[ "$HOME_MODE" == "hidden" ]]; then
     printf '  home: hidden behind tmpfs at %s\n' "$REAL_HOME"
@@ -636,6 +731,7 @@ print_dry_run() {
   fi
 
   print_bind_entries "Writable host paths" rw \
+    "${HOME_MOUNT_ARGS[@]}" \
     "${PROJECT_BIND_ARGS[@]}" \
     "${LIMEN_STATE_BIND_ARGS[@]}" \
     "${SSH_BIND_ARGS[@]}" \
@@ -659,6 +755,8 @@ print_dry_run() {
   printf 'Writable scratch:\n'
   printf '  /tmp\n'
   printf '  /var/tmp\n'
+  printf '\n'
+  print_mount_plan
 }
 
 prepare_state() {
@@ -1028,9 +1126,9 @@ parse_limen_file() {
         elif [[ "$mode" == "hide" ]]; then
           [[ -d "$resolved" ]] || die "$kind hidden path is not an available directory: $resolved (from $file:$line_no)"
         else
-          if [[ ! -d "$resolved" ]] && ! handle_missing_bind_dir "$resolved" " (from $file:$line_no)"; then
-            continue
-          fi
+          # Parsing must not create host directories or prompt before policy
+          # approval. Missing sources are handled when building the mount plan.
+          BIND_DETAILS["$expanded"]=" (from $file:$line_no)"
         fi
         case "$mode" in
           ro)
@@ -1093,6 +1191,8 @@ check_project_config_binds() {
   local dangerous
   local has_dangerous=0
   local mode
+  local value
+  local policy_settings=()
 
   PROJECT_CONFIG_RO_BINDS=()
   PROJECT_CONFIG_RW_BINDS=()
@@ -1112,9 +1212,35 @@ check_project_config_binds() {
         path="${args_ref[$((i + 1))]}"
         ((i += 2))
         ;;
-      *)
+      --home|--profile|--cwd|--host-root|--agent-tools|--agent-tools-dir|--agent|--persist|--cwd-alias)
+        value="${args_ref[$((i + 1))]}"
+        ((i += 2))
+        # Check project policy independently of defaults and later overrides:
+        # these settings can restore access restricted by a trusted config.
+        case "$mode:$value" in
+          --home:read|--home:write|--profile:local|--profile:external|--cwd:write|--host-root:read|--agent-tools:read|--agent-tools:write|--agent-tools-dir:*|--agent:*)
+            policy_settings+=("${mode#--} $value")
+            has_dangerous=1
+            ;;
+        esac
+        continue
+        ;;
+      --real-ssh|--net)
+        policy_settings+=("${mode#--}")
+        has_dangerous=1
         ((i += 1))
         continue
+        ;;
+      --hide)
+        ((i += 2))
+        continue
+        ;;
+      --workspace|--no-host-root|--no-net)
+        ((i += 1))
+        continue
+        ;;
+      *)
+        die "internal error: unchecked project directive: $mode"
         ;;
     esac
 
@@ -1153,7 +1279,7 @@ check_project_config_binds() {
     esac
   done
 
-  [[ -n "$PROJECT_CONFIG_SSH_DIR" ||
+  [[ "${#policy_settings[@]}" -gt 0 || -n "$PROJECT_CONFIG_SSH_DIR" ||
     "${#PROJECT_CONFIG_RO_BINDS[@]}" -gt 0 ||
     "${#PROJECT_CONFIG_RW_BINDS[@]}" -gt 0 ||
     "${#PROJECT_CONFIG_RO_FILES[@]}" -gt 0 ||
@@ -1161,13 +1287,19 @@ check_project_config_binds() {
 
   print_project_config_binds
 
+  if [[ "${#policy_settings[@]}" -gt 0 ]]; then
+    printf 'Access-expanding settings (DANGEROUS):\n' >&2
+    printf '  %s\n' "${policy_settings[@]}" >&2
+    printf '\n' >&2
+  fi
+
   if [[ "$has_dangerous" == "1" ]]; then
     if [[ "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
       tty_red >&2
-      printf 'Dangerous .limen binds can expose credentials or allow persistent host changes.\n' >&2
+      printf 'Dangerous .limen settings can expose credentials, broaden access, or allow persistent host changes.\n' >&2
       tty_reset >&2
       confirm_from_tty 'Type "allow" to continue, or Ctrl-C to abort.' 'allow' \
-        || die "dangerous .limen binds were not accepted"
+        || die "dangerous .limen settings were not accepted"
     fi
   elif [[ "$PROJECT_CONFIG_MODE" != "yes" && "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
     confirm_from_tty 'Press Enter to continue, or Ctrl-C to abort.' \
@@ -1323,6 +1455,7 @@ discover_project_config() {
 expand_config_inputs() {
   local expanded_args=()
   local global_config="$LIMEN_CONFIG_HOME/config"
+  local arg
 
   GLOBAL_CONFIG_ARGS=()
   PROJECT_CONFIG_ARGS=()
@@ -1347,6 +1480,11 @@ expand_config_inputs() {
   fi
 
   expanded_args=("${GLOBAL_CONFIG_ARGS[@]}" "${PROJECT_CONFIG_ARGS[@]}" "${PRESET_ARGS[@]}" "${USER_WRAPPER_ARGS[@]}")
+  EXPANDED_ORIGINS=()
+  for arg in "${GLOBAL_CONFIG_ARGS[@]}"; do EXPANDED_ORIGINS+=("global config $global_config"); done
+  for arg in "${PROJECT_CONFIG_ARGS[@]}"; do EXPANDED_ORIGINS+=("project config $PROJECT_CONFIG_FILE"); done
+  for arg in "${PRESET_ARGS[@]}"; do EXPANDED_ORIGINS+=("$PRESET_SOURCE preset $PRESET_FILE"); done
+  for arg in "${USER_WRAPPER_ARGS[@]}"; do EXPANDED_ORIGINS+=("CLI"); done
   if [[ "$USER_HAS_COMMAND" == "1" ]]; then
     expanded_args+=(-- "${USER_CMD[@]}")
   elif [[ "${#PRESET_CMD[@]}" -gt 0 ]]; then
@@ -1383,6 +1521,16 @@ EXTRA_RO_BINDS=()
 EXTRA_HIDDEN_DIRS=()
 EXTRA_RW_FILES=()
 EXTRA_RO_FILES=()
+PENDING_BIND_DIRS=()
+declare -A BIND_DETAILS=()
+declare -A BIND_ORIGINS=()
+declare -A SETTING_ORIGINS=()
+declare -A MOUNT_ORIGINS=()
+PLAN_SOURCES=() PLAN_DESTS=() PLAN_MODES=() PLAN_ORIGINS=()
+EXPANDED_ORIGINS=()
+[[ -z "${AGENT_PROFILE:-}" ]] || SETTING_ORIGINS[profile]="AGENT_PROFILE environment"
+[[ -z "${AGENT_NAME:-}" ]] || SETTING_ORIGINS[agent]="AGENT_NAME environment"
+[[ -z "${NET:-}" ]] || SETTING_ORIGINS[net]="NET environment"
 PERSIST_PATHS=()
 CMD=()
 PRESET_ARGS=()
@@ -1472,6 +1620,19 @@ else
 fi
 
 while [[ $# -gt 0 ]]; do
+  CURRENT_ORIGIN=CLI
+  if [[ "${#EXPANDED_ORIGINS[@]}" -gt 0 ]]; then
+    CURRENT_ORIGIN="${EXPANDED_ORIGINS[$((${#EXPANDED_ARGV[@]} - $#))]:-CLI}"
+  fi
+  case "$1" in
+    --profile|--home|--cwd|--host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--agent)
+      SETTING_ORIGINS["${1#--}"]="$CURRENT_ORIGIN"
+      ;;
+    --net|--no-net) SETTING_ORIGINS[net]="$CURRENT_ORIGIN" ;;
+    --real-ssh) SETTING_ORIGINS[ssh-dir]="$CURRENT_ORIGIN" ;;
+    --no-host-root) SETTING_ORIGINS[host-root]="$CURRENT_ORIGIN" ;;
+    -C|--project|--workspace|--cwd-alias) SETTING_ORIGINS[project]="$CURRENT_ORIGIN" ;;
+  esac
   case "$1" in
     --version)
       printf '%s %s\n' "$PROGRAM" "$VERSION"
@@ -1556,6 +1717,7 @@ while [[ $# -gt 0 ]]; do
             ;;
           *)
             EXTRA_BINDS+=("$1")
+            BIND_ORIGINS["rw|$((${#EXTRA_BINDS[@]} - 1))"]="$CURRENT_ORIGIN"
             got_bind=1
             shift
             ;;
@@ -1582,6 +1744,7 @@ while [[ $# -gt 0 ]]; do
             ;;
           *)
             EXTRA_RO_BINDS+=("$1")
+            BIND_ORIGINS["ro|$((${#EXTRA_RO_BINDS[@]} - 1))"]="$CURRENT_ORIGIN"
             got_ro_bind=1
             shift
             ;;
@@ -1607,6 +1770,7 @@ while [[ $# -gt 0 ]]; do
             ;;
           *)
             EXTRA_HIDDEN_DIRS+=("$1")
+            BIND_ORIGINS["hide|$((${#EXTRA_HIDDEN_DIRS[@]} - 1))"]="$CURRENT_ORIGIN"
             got_hidden_dir=1
             shift
             ;;
@@ -1632,6 +1796,7 @@ while [[ $# -gt 0 ]]; do
             ;;
           *)
             EXTRA_RW_FILES+=("$1")
+            BIND_ORIGINS["rw-file|$((${#EXTRA_RW_FILES[@]} - 1))"]="$CURRENT_ORIGIN"
             got_rw_file=1
             shift
             ;;
@@ -1657,6 +1822,7 @@ while [[ $# -gt 0 ]]; do
             ;;
           *)
             EXTRA_RO_FILES+=("$1")
+            BIND_ORIGINS["ro-file|$((${#EXTRA_RO_FILES[@]} - 1))"]="$CURRENT_ORIGIN"
             got_ro_file=1
             shift
             ;;
@@ -1670,6 +1836,7 @@ while [[ $# -gt 0 ]]; do
       shift
       [[ $# -gt 0 ]] || die "--persist requires a home-relative path"
       PERSIST_PATHS+=("$1")
+      BIND_ORIGINS["persist|$((${#PERSIST_PATHS[@]} - 1))"]="$CURRENT_ORIGIN"
       shift
       ;;
 
@@ -1825,6 +1992,10 @@ fi
 AGENT_NAME="$(sanitize_agent_name "$AGENT_NAME")"
 
 if [[ "$AGENT_NAME" == "pi" && "$HOME_MODE" == "hidden" ]] && ! has_persist_path ".pi"; then
+  for ((index = ${#PERSIST_PATHS[@]}; index > 0; index--)); do
+    BIND_ORIGINS["persist|$index"]="${BIND_ORIGINS[persist|$((index - 1))]}"
+  done
+  BIND_ORIGINS["persist|0"]="automatic pi persistence"
   PERSIST_PATHS=(".pi" "${PERSIST_PATHS[@]}")
 fi
 
@@ -1918,6 +2089,8 @@ case "$HOME_MODE" in
 esac
 
 BIND_ARGS=()
+DIRECTORY_INPUTS=() DIRECTORY_TARGETS=() DIRECTORY_MODES=()
+LINK_INPUTS=() LINK_TARGETS=() LINK_MODES=() LINK_ORIGINS=()
 HIDE_ARGS=()
 HIDE_RO_ARGS=()
 HIDDEN_PATHS=()
@@ -1951,36 +2124,27 @@ sandbox_keeps_host_path() {
 }
 
 add_rw_bind() {
-  local dest
-  local mountpoint
-  local src
-  dest="$(realpath_ms "$1")"
-  src="$(realpath_m "$dest")"
-  mountpoint="$dest"
-
-  if [[ ! -d "$src" ]] && ! handle_missing_bind_dir "$src"; then
-    return 0
-  fi
-
-  if [[ "$src" != "$dest" ]] && sandbox_keeps_host_path "$dest"; then
-    mountpoint="$src"
-  fi
-
-  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
-    BIND_ARGS+=(--dir "$mountpoint")
-  fi
-  BIND_ARGS+=(--bind "$src" "$mountpoint")
+  add_directory_bind rw "$1" "${2:-automatic}" 1
 }
 
 add_ro_bind() {
+  local explicit=0
+  [[ $# -lt 2 ]] || explicit=1
+  add_directory_bind ro "$1" "${2:-automatic ~/.tools}" "$explicit"
+}
+
+add_directory_bind() {
+  local mode="$1" input="$2" origin="$3" explicit="$4"
   local dest
   local mountpoint
   local src
-  dest="$(realpath_ms "$1")"
+  local op=--bind
+  [[ "$mode" != ro ]] || op=--ro-bind
+  dest="$(realpath_ms "$input")"
   src="$(realpath_m "$dest")"
   mountpoint="$dest"
 
-  if [[ ! -d "$src" ]] && ! handle_missing_bind_dir "$src"; then
+  if [[ ! -d "$src" ]] && ! handle_missing_bind_dir "$src" "${BIND_DETAILS[$dest]:-}"; then
     return 0
   fi
 
@@ -1988,10 +2152,79 @@ add_ro_bind() {
     mountpoint="$src"
   fi
 
+  if [[ "$explicit" == 1 ]]; then
+    DIRECTORY_INPUTS+=("$dest")
+    DIRECTORY_TARGETS+=("$src")
+    DIRECTORY_MODES+=("$mode")
+    if [[ "$src" != "$dest" ]]; then
+      LINK_INPUTS+=("$dest")
+      LINK_TARGETS+=("$src")
+      LINK_MODES+=("$mode")
+      LINK_ORIGINS+=("$origin")
+      # The canonical path must have the same access even when HOME hides
+      # the original link and an additional alias mount is needed.
+      if [[ "$mountpoint" != "$src" ]]; then
+        if [[ "$HOST_ROOT_MODE" != none ]]; then
+          BIND_ARGS+=(--dir "$src")
+        fi
+        BIND_ARGS+=("$op" "$src" "$src")
+        MOUNT_ORIGINS["binds|$((${#BIND_ARGS[@]} - 3))"]="$origin; target of $dest"
+      fi
+      origin="$origin; symlink $dest -> $src"
+    fi
+  fi
+
   if [[ "$HOST_ROOT_MODE" != "none" ]]; then
     BIND_ARGS+=(--dir "$mountpoint")
   fi
-  BIND_ARGS+=(--ro-bind "$src" "$mountpoint")
+  BIND_ARGS+=("$op" "$src" "$mountpoint")
+  MOUNT_ORIGINS["binds|$((${#BIND_ARGS[@]} - 3))"]="$origin"
+}
+
+paths_overlap() {
+  path_is_or_under "$1" "$2" || path_is_or_under "$2" "$1"
+}
+
+validate_symlink_binds() {
+  local i j hidden resolved file mode
+  for i in "${!LINK_INPUTS[@]}"; do
+    for j in "${!DIRECTORY_TARGETS[@]}"; do
+      if [[ "${LINK_MODES[$i]}" != "${DIRECTORY_MODES[$j]}" ]] && \
+        paths_overlap "${LINK_TARGETS[$i]}" "${DIRECTORY_TARGETS[$j]}"; then
+        die "conflicting symlink permissions: ${LINK_MODES[$i]} ${LINK_INPUTS[$i]} -> ${LINK_TARGETS[$i]} overlaps ${DIRECTORY_MODES[$j]} ${DIRECTORY_INPUTS[$j]} -> ${DIRECTORY_TARGETS[$j]}"
+      fi
+    done
+    for hidden in "${EXTRA_HIDDEN_DIRS[@]}"; do
+      resolved="$(realpath_m "$hidden")"
+      if paths_overlap "${LINK_TARGETS[$i]}" "$resolved" || \
+        paths_overlap "${LINK_INPUTS[$i]}" "$(realpath_ms "$hidden")"; then
+        die "conflicting symlink and hide: ${LINK_INPUTS[$i]} -> ${LINK_TARGETS[$i]} overlaps hide $hidden (resolved: $resolved)"
+      fi
+    done
+    # A file exception on just one path would leave the other alias with
+    # different permissions. Require an unambiguous directory policy.
+    for mode in rw ro; do
+      [[ "$mode" != "${LINK_MODES[$i]}" ]] || continue
+      local -a files=()
+      if [[ "$mode" == rw ]]; then files=("${EXTRA_RW_FILES[@]}"); else files=("${EXTRA_RO_FILES[@]}"); fi
+      for file in "${files[@]}"; do
+        resolved="$(realpath_m "$file")"
+        if path_is_or_under "$resolved" "${LINK_TARGETS[$i]}"; then
+          die "conflicting symlink and file permissions: ${LINK_MODES[$i]} ${LINK_INPUTS[$i]} -> ${LINK_TARGETS[$i]} overlaps $mode-file $file"
+        fi
+      done
+    done
+  done
+}
+
+print_symlink_binds() {
+  local i
+  [[ "${#LINK_INPUTS[@]}" -gt 0 ]] || return 0
+  printf 'Directory symlinks (same access through both paths):\n'
+  for i in "${!LINK_INPUTS[@]}"; do
+    printf '  %s %s -> %s [%s]\n' "${LINK_MODES[$i]}" "${LINK_INPUTS[$i]}" "${LINK_TARGETS[$i]}" "${LINK_ORIGINS[$i]}"
+  done
+  printf '\n'
 }
 
 add_hidden_dir() {
@@ -2005,6 +2238,7 @@ add_hidden_dir() {
   HIDDEN_PATHS+=("$dest")
   HIDE_ARGS+=(--dir "$dest" --tmpfs "$dest")
   HIDE_RO_ARGS+=(--remount-ro "$dest")
+  MOUNT_ORIGINS["hides|$((${#HIDE_ARGS[@]} - 2))"]="$2; finalized read-only"
 }
 
 add_file_bind() {
@@ -2030,6 +2264,7 @@ add_file_bind() {
   [[ -f "$src" ]] || die "${mode}-file source is not a regular file: $src"
 
   FILE_BIND_ARGS+=("$op" "$src" "$src")
+  MOUNT_ORIGINS["files|$((${#FILE_BIND_ARGS[@]} - 3))"]="$3"
 }
 
 add_persist_bind() {
@@ -2054,20 +2289,19 @@ add_persist_bind() {
   [[ -n "$suffix" ]] || die "--persist cannot target HOME itself"
 
   src="$AGENT_STATE/home/$suffix"
-  if [[ "$DRY_RUN" != "1" ]]; then
-    mkdir -p "$src"
-  fi
+  PENDING_BIND_DIRS+=("$src")
 
   BIND_ARGS+=(--dir "$dest")
   BIND_ARGS+=(--bind "$src" "$dest")
+  MOUNT_ORIGINS["binds|$((${#BIND_ARGS[@]} - 3))"]="$2"
 }
 
+CWD_MOUNT_PATH="${CWD_ALIAS:-$PROJECT}"
 if [[ -d "$REAL_HOME/.tools" ]]; then
   add_ro_bind "$REAL_HOME/.tools"
 fi
 
 PROJECT_BIND_ARGS=()
-CWD_MOUNT_PATH="${CWD_ALIAS:-$PROJECT}"
 case "$CWD_MODE" in
   write)
     if [[ "$HOST_ROOT_MODE" == "none" && "$PROJECT" == "$CWD_MOUNT_PATH" ]]; then
@@ -2094,29 +2328,31 @@ case "$CWD_MODE" in
     ;;
 esac
 
-for path in "${EXTRA_BINDS[@]}"; do
-  add_rw_bind "$path"
+for index in "${!EXTRA_BINDS[@]}"; do
+  add_rw_bind "${EXTRA_BINDS[$index]}" "${BIND_ORIGINS[rw|$index]}"
 done
 
-for path in "${EXTRA_RO_BINDS[@]}"; do
-  add_ro_bind "$path"
+for index in "${!EXTRA_RO_BINDS[@]}"; do
+  add_ro_bind "${EXTRA_RO_BINDS[$index]}" "${BIND_ORIGINS[ro|$index]}"
 done
 
-for path in "${EXTRA_HIDDEN_DIRS[@]}"; do
-  add_hidden_dir "$path"
+for index in "${!EXTRA_HIDDEN_DIRS[@]}"; do
+  add_hidden_dir "${EXTRA_HIDDEN_DIRS[$index]}" "${BIND_ORIGINS[hide|$index]}"
 done
 
-for path in "${EXTRA_RW_FILES[@]}"; do
-  add_file_bind rw "$path"
+for index in "${!EXTRA_RW_FILES[@]}"; do
+  add_file_bind rw "${EXTRA_RW_FILES[$index]}" "${BIND_ORIGINS[rw-file|$index]}"
 done
 
-for path in "${EXTRA_RO_FILES[@]}"; do
-  add_file_bind ro "$path"
+for index in "${!EXTRA_RO_FILES[@]}"; do
+  add_file_bind ro "${EXTRA_RO_FILES[$index]}" "${BIND_ORIGINS[ro-file|$index]}"
 done
 
-for path in "${PERSIST_PATHS[@]}"; do
-  add_persist_bind "$path"
+for index in "${!PERSIST_PATHS[@]}"; do
+  add_persist_bind "${PERSIST_PATHS[$index]}" "${BIND_ORIGINS[persist|$index]}"
 done
+
+validate_symlink_binds
 
 BWRAP_ENV_ARGS=()
 if [[ -n "$CWD_ALIAS" ]]; then
@@ -2225,9 +2461,14 @@ BWRAP_CMD=(
 )
 
 if [[ "$DRY_RUN" == "1" ]]; then
+  print_symlink_binds
   print_dry_run
   exit 0
 fi
 
+print_symlink_binds >&2
+for path in "${PENDING_BIND_DIRS[@]}"; do
+  mkdir -p -- "$path" || die "could not create bind directory: $path"
+done
 prepare_state
 exec "${BWRAP_CMD[@]}"
