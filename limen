@@ -632,6 +632,7 @@ print_mount_plan() {
   PLAN_SOURCES=() PLAN_DESTS=() PLAN_MODES=() PLAN_ORIGINS=()
   collect_plan_mounts "${SETTING_ORIGINS[host-root]:-default host root}" root "${HOST_ROOT_BIND_ARGS[@]}"
   collect_plan_mounts "${SETTING_ORIGINS[home]:-$profile_origin}" home "${HOME_MOUNT_ARGS[@]}"
+  collect_plan_mounts "explicit project ancestor bind" ancestors "${PROJECT_ANCESTOR_BIND_ARGS[@]}"
   collect_plan_mounts "${SETTING_ORIGINS[cwd]:-$profile_origin}; project: ${SETTING_ORIGINS[project]:-CWD or PROJECT environment}" project "${PROJECT_BIND_ARGS[@]}"
   collect_plan_mounts "automatic agent state; ${SETTING_ORIGINS[agent]:-command/default agent}" state "${LIMEN_STATE_BIND_ARGS[@]}"
   collect_plan_mounts "${SETTING_ORIGINS[ssh-dir]:-default shared SSH}" ssh "${SSH_BIND_ARGS[@]}"
@@ -736,6 +737,7 @@ print_dry_run() {
     "${LIMEN_STATE_BIND_ARGS[@]}" \
     "${SSH_BIND_ARGS[@]}" \
     "${AGENT_TOOLS_BIND_ARGS[@]}" \
+    "${PROJECT_ANCESTOR_BIND_ARGS[@]}" \
     "${BIND_ARGS[@]}"
 
   print_bind_entries "Writable host files" rw \
@@ -747,6 +749,7 @@ print_dry_run() {
     "${PROJECT_BIND_ARGS[@]}" \
     "${SSH_BIND_ARGS[@]}" \
     "${AGENT_TOOLS_BIND_ARGS[@]}" \
+    "${PROJECT_ANCESTOR_BIND_ARGS[@]}" \
     "${BIND_ARGS[@]}"
 
   print_bind_entries "Read-only host files" ro \
@@ -2354,6 +2357,33 @@ done
 
 validate_symlink_binds
 
+# Parent directory mounts must precede the project mount. Keep exact-path and
+# child overrides after it, and preserve the provenance of every moved bind.
+PROJECT_ANCESTOR_BIND_ARGS=()
+order_project_ancestor_binds() {
+  local i=0 start count dest origin
+  local -a remaining=()
+  while (( i < ${#BIND_ARGS[@]} )); do
+    start=$i
+    if [[ "${BIND_ARGS[$i]}" == --dir ]]; then
+      i=$((i + 2))
+    fi
+    dest="${BIND_ARGS[$((i + 2))]}"
+    origin="${MOUNT_ORIGINS[binds|$i]:-explicit bind}"
+    count=$((i + 3 - start))
+    if [[ "$dest" != "$CWD_MOUNT_PATH" ]] && path_is_or_under "$CWD_MOUNT_PATH" "$dest"; then
+      MOUNT_ORIGINS["ancestors|$((${#PROJECT_ANCESTOR_BIND_ARGS[@]} + i - start))"]="$origin"
+      PROJECT_ANCESTOR_BIND_ARGS+=("${BIND_ARGS[@]:start:count}")
+    else
+      MOUNT_ORIGINS["binds|$((${#remaining[@]} + i - start))"]="$origin"
+      remaining+=("${BIND_ARGS[@]:start:count}")
+    fi
+    i=$((i + 3))
+  done
+  BIND_ARGS=("${remaining[@]}")
+}
+order_project_ancestor_binds
+
 BWRAP_ENV_ARGS=()
 if [[ -n "$CWD_ALIAS" ]]; then
   BWRAP_ENV_ARGS+=(
@@ -2433,6 +2463,7 @@ BWRAP_CMD=(
   "${HOST_ROOT_BIND_ARGS[@]}"
 
   "${HOME_MOUNT_ARGS[@]}"
+  "${PROJECT_ANCESTOR_BIND_ARGS[@]}"
   "${PROJECT_BIND_ARGS[@]}"
   "${LIMEN_STATE_BIND_ARGS[@]}"
   "${SSH_BIND_ARGS[@]}"

@@ -89,6 +89,9 @@ of each permission (defaults, environment, global config, project config,
 preset, or CLI). Overlap notices identify later mounts that replace access
 inside an earlier mount or cover it entirely. The grouped path lists show
 requested mounts; consult mount order and overlap notices for exceptions.
+Explicit directory binds on ancestors of the project mount run before the
+project mount, so a read-only parent preserves the project’s configured access.
+Binds targeting the project itself or its children still override that access.
 For example, an explicit read-only child overrides a writable project, while
 a later scratch mount at `/tmp` covers earlier binds underneath `/tmp`.
 Dry runs never create bind directories, persistent state, SSH files, or tools.

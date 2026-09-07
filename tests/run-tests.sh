@@ -313,6 +313,23 @@ assert_contains "$symlink_file_bind_cmd" "ro-file source must not be a symlink: 
 
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1; then
   runtime_hidden_root="$(mktemp -d "$ROOT/.limen-runtime-hidden.XXXXXX")"
+  runtime_project="$runtime_hidden_root/project"
+  mkdir -p "$runtime_project/restricted" "$runtime_hidden_root/sibling"
+  run_limen --no-project-config -C "$runtime_project" --ro "$runtime_hidden_root" \
+    --ro "$runtime_project/restricted" -- /bin/sh -c '
+      touch "$1/writable" &&
+      ! touch "$2/sibling/denied" 2>/dev/null &&
+      ! touch "$1/restricted/denied" 2>/dev/null
+    ' sh "$runtime_project" "$runtime_hidden_root"
+  ok "read-only parent preserves writable project and restricted child"
+  run_limen --no-project-config -C "$runtime_project" --ro "$runtime_hidden_root" \
+    --ro "$runtime_project" -- /bin/sh -c '! touch "$1/denied" 2>/dev/null' sh "$runtime_project"
+  ok "explicit project restriction overrides writable default"
+  run_limen --no-project-config -C "$runtime_project" --cwd read --rw "$runtime_hidden_root" \
+    --rw "$runtime_project/restricted" -- /bin/sh -c '
+      ! touch "$1/denied" 2>/dev/null && touch "$1/restricted/allowed"
+    ' sh "$runtime_project"
+  ok "writable parent preserves read-only project and writable child"
   runtime_hidden_ro_file="$runtime_hidden_root/allowed-read-only"
   runtime_hidden_rw_file="$runtime_hidden_root/allowed-read-write"
   runtime_hidden_denied_file="$runtime_hidden_root/denied"
@@ -687,6 +704,11 @@ assert_contains "$audit_output" "Writable host paths:"$'\n'"  $home -> $home" 'w
 assert_contains "$audit_output" "$audit_project/nested overrides earlier access within" 'nested mount overlap explained'
 assert_contains "$audit_output" "$audit_project/nested covers earlier mount" 'duplicate mount replacement explained'
 assert_contains "$audit_output" '/tmp covers earlier mount' 'later scratch mount shadowing explained'
+ancestor_output="$(run_limen --no-project-config -n -C "$audit_project" --ro "$tmp" --ro "$audit_project/nested" -- bash)"
+assert_contains "$ancestor_output" "$audit_project overrides earlier access within" 'project overrides ancestor bind'
+assert_contains "$ancestor_output" "ro $tmp -> $tmp [CLI]" 'ancestor bind retains provenance'
+assert_contains "$ancestor_output" "$audit_project/nested overrides earlier access within" 'child restriction follows project'
+
 root_overlap_output="$(run_limen --no-project-config -n -C "$audit_project" --rw / -- bash)"
 assert_contains "$root_overlap_output" '/ covers earlier mount' 'explicit root bind overlap explained'
 
