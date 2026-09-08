@@ -419,6 +419,29 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   [[ "$(cat "$runtime_bind_target/result")" == "through-link" ]] || fail "project config directory symlink runtime bind"
   ok "hidden home directory symlink runtime bind"
 
+  # A visible parent preserves the link, but HOME can hide an intermediate
+  # symlink in its target (agents/tool -> ../prj/tool -> Nextcloud/prj/tool).
+  mkdir -p "$runtime_bind_home/agents/project" "$runtime_bind_home/Nextcloud/prj/tool"
+  ln -s Nextcloud/prj "$runtime_bind_home/prj"
+  ln -s ../prj/tool "$runtime_bind_home/agents/tool"
+  printf 'reference\n' > "$runtime_bind_home/Nextcloud/prj/tool/input"
+  for parent_order in before after; do
+    parent_bind_args=(--ro "$runtime_bind_home/agents" "$runtime_bind_home/agents/tool")
+    if [[ "$parent_order" == after ]]; then
+      parent_bind_args=(--ro "$runtime_bind_home/agents/tool" "$runtime_bind_home/agents")
+    fi
+    HOME="$runtime_bind_home" XDG_CONFIG_HOME="$runtime_bind_home/.config" \
+      XDG_STATE_HOME="$runtime_bind_home/.local/state" XDG_DATA_HOME="$runtime_bind_home/.local/share" \
+      "$LIMEN" --no-project-config -C "$runtime_bind_home/agents/project" \
+      "${parent_bind_args[@]}" --ro "$runtime_bind_home/Nextcloud/prj/tool" -- \
+      /bin/sh -ec 'touch "$1/writable"; for p in "$2" "$3"; do
+        test "$(cat "$p/input")" = reference
+        if touch "$p/denied" 2>/dev/null; then exit 1; fi
+      done' sh "$runtime_bind_home/agents/project" \
+      "$runtime_bind_home/agents/tool" "$runtime_bind_home/Nextcloud/prj/tool"
+    ok "bound parent $parent_order chained symlink preserves access and permissions"
+  done
+
   symlink_runtime_dirs=(/usr /bin /lib)
   [[ ! -e /lib64 ]] || symlink_runtime_dirs+=(/lib64)
   for symlink_home in hidden read; do

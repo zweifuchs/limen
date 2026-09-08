@@ -2122,6 +2122,21 @@ FILE_BIND_ARGS=()
 
 sandbox_keeps_host_path() {
   local path="$1"
+  local parent input
+
+  # Explicit parent binds expose their host symlinks even with HOME hidden.
+  # Inspect all requested binds, including parents listed after their children.
+  for input in "${EXTRA_BINDS[@]}" "${EXTRA_RO_BINDS[@]}"; do
+    [[ -d "$input" ]] || continue
+    parent="$(realpath_ms "$input")"
+    if [[ "$path" != "$parent" ]] && path_is_or_under "$path" "$parent"; then
+      return 0
+    fi
+    parent="$(realpath_m "$input")"
+    if [[ "$path" != "$parent" ]] && path_is_or_under "$path" "$parent"; then
+      return 0
+    fi
+  done
 
   if path_is_or_under "$path" "$CWD_MOUNT_PATH"; then
     return 0
@@ -2145,6 +2160,33 @@ sandbox_keeps_host_path() {
   fi
 
   [[ "$HOST_ROOT_MODE" == "read" ]]
+}
+
+directory_symlink_mountpoint() {
+  local path="$1" source="$2" prefix rest component target
+  local hops=0
+
+  # Follow visible links until reaching a hidden path that can safely receive
+  # a bind. Binding only the canonical target is insufficient when an
+  # intermediate link (for example ~/prj -> Nextcloud/prj) is hidden.
+  while [[ "$path" != "$source" ]] && sandbox_keeps_host_path "$path"; do
+    prefix="" rest="${path#/}"
+    while [[ -n "$rest" ]]; do
+      component="${rest%%/*}"
+      if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+      prefix+="/$component"
+      if [[ -L "$prefix" ]]; then
+        target="$(readlink "$prefix")"
+        [[ "$target" == /* ]] || target="${prefix%/*}/$target"
+        path="$(realpath_ms "$target${rest:+/$rest}")"
+        hops=$((hops + 1))
+        (( hops <= 40 )) || die "too many directory symlinks: $1"
+        break
+      fi
+    done
+    [[ -L "$prefix" ]] || break
+  done
+  printf '%s\n' "$path"
 }
 
 add_rw_bind() {
@@ -2172,8 +2214,8 @@ add_directory_bind() {
     return 0
   fi
 
-  if [[ "$src" != "$dest" ]] && sandbox_keeps_host_path "$dest"; then
-    mountpoint="$src"
+  if [[ "$src" != "$dest" ]]; then
+    mountpoint="$(directory_symlink_mountpoint "$dest" "$src")"
   fi
 
   if [[ "$explicit" == 1 ]]; then

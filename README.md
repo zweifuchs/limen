@@ -500,9 +500,11 @@ reported as planned creations without prompting to create them or changing
 the filesystem; project-policy approval checks still apply.
 Explicit `ro` and `rw` directory paths may be symlinks. Limen resolves the
 complete chain and grants the same access at the configured path and at the
-canonical target. When the sandbox exposes the host symlink, the target mount
-is enough; when HOME hides the symlink, Limen additionally mounts the content
-at the configured path. Both paths refer to the same host files.
+canonical target. When the project, HOME, or an explicit parent bind exposes
+the host symlink, Limen follows it to a usable mount destination. If HOME hides
+an intermediate path in the chain, Limen mounts the content there as well as
+at the canonical target. When HOME hides the configured symlink itself, the
+additional mount uses the configured path. Both paths refer to the same host files.
 
 Startup prints these mappings, including the access mode and config source,
 to stderr; dry runs include them in the report. For example, with
