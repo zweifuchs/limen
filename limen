@@ -154,8 +154,20 @@ Options:
 
       Modes:
         read     Mount / read-only. Default.
+        system   Mount only /usr, /etc, /bin, /sbin, /lib, /lib64, and /opt
+                 read-only (where present). Omits /mnt and /media. Explicit
+                 project, HOME, and tool binds still apply.
         none     Do not mount / broadly. Advanced mode; commands may need
                  explicit --ro or --rw runtime/tool directories to start.
+
+      Offline network mount causing "Unable to apply mount flags" or
+      "No such device" during the root bind? Try --host-root system to
+      omit unrelated mounts under /mnt and /media. --hide is applied too
+      late to fix a failing root bind. Mounts included by other binds
+      must still be available.
+
+      Example:
+        $PROGRAM --host-root system -- codex
 
   --no-host-root
       Equivalent to --host-root none.
@@ -1221,7 +1233,7 @@ check_project_config_binds() {
         # Check project policy independently of defaults and later overrides:
         # these settings can restore access restricted by a trusted config.
         case "$mode:$value" in
-          --home:read|--home:write|--profile:local|--profile:external|--cwd:write|--host-root:read|--agent-tools:read|--agent-tools:write|--agent-tools-dir:*|--agent:*)
+          --home:read|--home:write|--profile:local|--profile:external|--cwd:write|--host-root:read|--host-root:system|--agent-tools:read|--agent-tools:write|--agent-tools-dir:*|--agent:*)
             policy_settings+=("${mode#--} $value")
             has_dangerous=1
             ;;
@@ -1859,13 +1871,13 @@ while [[ $# -gt 0 ]]; do
 
     --host-root)
       shift
-      [[ $# -gt 0 ]] || die "--host-root requires one of: read, none"
+      [[ $# -gt 0 ]] || die "--host-root requires one of: read, system, none"
       case "$1" in
-        read|none)
+        read|system|none)
           HOST_ROOT_MODE="$1"
           ;;
         *)
-          die "--host-root must be one of: read, none"
+          die "--host-root must be one of: read, system, none"
           ;;
       esac
       shift
@@ -1976,10 +1988,10 @@ case "$PROFILE" in
 esac
 
 case "$HOST_ROOT_MODE" in
-  read|none)
+  read|system|none)
     ;;
   *)
-    die "--host-root must be one of: read, none"
+    die "--host-root must be one of: read, system, none"
     ;;
 esac
 
@@ -2066,6 +2078,15 @@ case "$HOST_ROOT_MODE" in
   read)
     HOST_ROOT_BIND_ARGS=(--ro-bind / /)
     ;;
+  system)
+    # Never bind / here: bwrap recursively remounts submounts read-only,
+    # which can fail on unavailable network mounts before overlays apply.
+    for path in /usr /etc /bin /sbin /lib /lib64 /opt; do
+      if [[ -d "$path" ]]; then
+        HOST_ROOT_BIND_ARGS+=(--ro-bind "$path" "$path")
+      fi
+    done
+    ;;
   none)
     ;;
   *)
@@ -2079,7 +2100,7 @@ case "$HOME_MODE" in
     HOME_MOUNT_ARGS+=(--tmpfs "$REAL_HOME")
     ;;
   read)
-    if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+    if [[ "$HOST_ROOT_MODE" != "read" ]]; then
       HOME_MOUNT_ARGS+=(--ro-bind "$REAL_HOME" "$REAL_HOME")
     fi
     ;;
@@ -2167,7 +2188,7 @@ add_directory_bind() {
       # The canonical path must have the same access even when HOME hides
       # the original link and an additional alias mount is needed.
       if [[ "$mountpoint" != "$src" ]]; then
-        if [[ "$HOST_ROOT_MODE" != none ]]; then
+        if [[ "$HOST_ROOT_MODE" == read ]]; then
           BIND_ARGS+=(--dir "$src")
         fi
         BIND_ARGS+=("$op" "$src" "$src")
@@ -2177,7 +2198,7 @@ add_directory_bind() {
     fi
   fi
 
-  if [[ "$HOST_ROOT_MODE" != "none" ]]; then
+  if [[ "$HOST_ROOT_MODE" == "read" ]]; then
     BIND_ARGS+=(--dir "$mountpoint")
   fi
   BIND_ARGS+=("$op" "$src" "$mountpoint")
@@ -2307,7 +2328,7 @@ fi
 PROJECT_BIND_ARGS=()
 case "$CWD_MODE" in
   write)
-    if [[ "$HOST_ROOT_MODE" == "none" && "$PROJECT" == "$CWD_MOUNT_PATH" ]]; then
+    if [[ "$HOST_ROOT_MODE" != "read" && "$PROJECT" == "$CWD_MOUNT_PATH" ]]; then
       PROJECT_BIND_ARGS=(--bind "$PROJECT" "$CWD_MOUNT_PATH")
     else
       PROJECT_BIND_ARGS=(
@@ -2317,7 +2338,7 @@ case "$CWD_MODE" in
     fi
     ;;
   read)
-    if [[ "$HOST_ROOT_MODE" == "none" && "$PROJECT" == "$CWD_MOUNT_PATH" ]]; then
+    if [[ "$HOST_ROOT_MODE" != "read" && "$PROJECT" == "$CWD_MOUNT_PATH" ]]; then
       PROJECT_BIND_ARGS=(--ro-bind "$PROJECT" "$CWD_MOUNT_PATH")
     else
       PROJECT_BIND_ARGS=(
@@ -2394,7 +2415,7 @@ fi
 
 SSH_BIND_ARGS=()
 if [[ "$REAL_SSH" == "1" ]]; then
-  if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+  if [[ "$HOST_ROOT_MODE" != "read" ]]; then
     SSH_BIND_ARGS=(--ro-bind "$REAL_HOME/.ssh" "$REAL_HOME/.ssh")
   else
     SSH_BIND_ARGS=(
@@ -2409,7 +2430,7 @@ else
   )
 fi
 
-if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+if [[ "$HOST_ROOT_MODE" != "read" ]]; then
   LIMEN_STATE_BIND_ARGS=(--bind "$AGENT_STATE" "$AGENT_STATE")
 else
   LIMEN_STATE_BIND_ARGS=(
@@ -2422,7 +2443,7 @@ fi
 AGENT_TOOLS_BIND_ARGS=()
 case "$AGENT_TOOLS_MODE" in
   read)
-    if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+    if [[ "$HOST_ROOT_MODE" != "read" ]]; then
       AGENT_TOOLS_BIND_ARGS=(--ro-bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR")
     else
       AGENT_TOOLS_BIND_ARGS=(
@@ -2432,7 +2453,7 @@ case "$AGENT_TOOLS_MODE" in
     fi
     ;;
   write)
-    if [[ "$HOST_ROOT_MODE" == "none" ]]; then
+    if [[ "$HOST_ROOT_MODE" != "read" ]]; then
       AGENT_TOOLS_BIND_ARGS=(--bind "$AGENT_TOOLS_DIR" "$AGENT_TOOLS_DIR")
     else
       AGENT_TOOLS_BIND_ARGS=(

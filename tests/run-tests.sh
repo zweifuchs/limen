@@ -176,6 +176,13 @@ no_host_root_cmd="$(run_dry --host-root none -- bash)"
 assert_contains "$no_host_root_cmd" "host root: none" "host root none setting"
 assert_not_contains "$no_host_root_cmd" "  / -> /" "host root none omits root bind"
 
+system_root_cmd="$(run_dry --host-root system --home read -- bash)"
+assert_contains "$system_root_cmd" "host root: system" "system host root setting"
+assert_contains "$system_root_cmd" "/usr -> /usr" "system host root includes runtime"
+assert_contains "$system_root_cmd" "$home -> $home" "system host root explicitly mounts readable home"
+assert_not_contains "$system_root_cmd" "  / -> /" "system host root omits recursive root bind"
+assert_not_contains "$system_root_cmd" "  /mnt -> /mnt" "system host root omits external mounts"
+
 no_host_root_alias_cmd="$(run_dry --no-host-root -- bash)"
 assert_contains "$no_host_root_alias_cmd" "host root: none" "no-host-root alias"
 
@@ -475,6 +482,13 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   [[ -d "$missing_rw_dir" && -d "$missing_ro_dir" ]] || fail "normal launch creates missing binds"
   ok "normal launch creates missing binds after validation"
 
+  system_root_output="$(
+    run_limen --no-project-config -C "$ROOT" --host-root system -- \
+      /bin/sh -c 'test ! -e /mnt && test ! -e /media && test -r /etc/passwd && test -f ./limen && printf system-root-runtime'
+  )"
+  [[ "$system_root_output" == system-root-runtime ]] || fail "system root runtime"
+  ok "system root starts with runtime and project but without external mounts"
+
   host_root_runtime_binds=(/usr /bin /lib)
   if [[ -e /lib64 ]]; then
     host_root_runtime_binds+=(/lib64)
@@ -499,6 +513,7 @@ else
   ok "file bind runtime checks skipped"
   ok "hidden home directory symlink runtime bind skipped"
   ok "visible home directory symlink concurrent runtime binds skipped"
+  ok "system host root runtime checks skipped"
   ok "host root none runtime binds skipped"
   ok "environment inherited runtime check skipped"
 fi
@@ -744,7 +759,7 @@ for policy_source in config preset; do
   fi
   for directive in \
     'home write' 'home read' 'real-ssh' 'profile local' 'profile external' \
-    'cwd write' 'host-root read' 'net on' 'agent-tools write' \
+    'cwd write' 'host-root read' 'host-root system' 'net on' 'agent-tools write' \
     'agent-tools read' 'agent-tools-dir ~' 'agent another-agent'; do
     printf '%s\n' "$directive" > "$policy_file"
     for approval in prompt yes; do

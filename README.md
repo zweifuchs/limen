@@ -289,6 +289,20 @@ Do not expose the host filesystem root broadly:
 limen --host-root none --ro /usr /bin /lib /lib64 -- codex
 ```
 
+If an unrelated network mount is offline, use:
+
+```bash
+limen --host-root system -- codex
+```
+
+This mounts only `/usr`, `/etc`, `/bin`, `/sbin`, `/lib`, `/lib64`, and `/opt`
+read-only where present, plus the usual project, HOME, state, SSH, and tool
+mounts. It avoids recursively binding `/`, so mounts under `/mnt` or `/media`
+are omitted. `--hide` cannot fix a failing root bind because it is applied
+later. Additional runtime paths can be exposed with `--ro`. An unavailable
+mount inside an included directory or an explicit bind can still cause a
+failure. Set `host-root system` in config or a preset to keep this behavior.
+
 `--host-root none` starts with an empty host root. It is not useful by itself:
 the command can start only after its executable, dynamic loader, libraries,
 and any other required runtime files are bound into the sandbox. The paths
@@ -518,7 +532,7 @@ Supported directives:
 profile MODE
 cwd read|write
 home hidden|read|write
-host-root read|none
+host-root read|system|none
 agent NAME
 agent-tools read|write|none
 agent-tools-dir DIR
@@ -600,7 +614,7 @@ and require typing `allow`.
 
 Project config and project presets also require typing `allow` for settings
 that can broaden access: `home read/write`, `profile local/external`,
-`cwd write`, `host-root read`, `net on`, `real-ssh`, `agent-tools read/write`,
+`cwd write`, `host-root read/system`, `net on`, `real-ssh`, `agent-tools read/write`,
 `agent-tools-dir`, and `agent`. This includes selecting another agent's state
 bucket or exposing a custom tools directory. These checks apply even if a
 later setting or CLI option overrides the directive. `--yes-project-config`
