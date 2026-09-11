@@ -242,6 +242,19 @@ Give it one extra read-only directory:
 limen --ro ~/notes -- codex
 ```
 
+Expose a directory of executables read-only and put it on `PATH`:
+
+```sh
+limen --path ~/tools/bin -- codex
+```
+
+Use `--rw-path` when the sandbox must also install or update executables in
+that directory:
+
+```sh
+limen --rw-path ./tools/bin -- codex
+```
+
 Hide a directory even though its parent is otherwise available:
 
 ```sh
@@ -472,6 +485,8 @@ agent-tools read
 
 ro ~/wiki
 rw ./generated
+path ~/tools/bin
+rw-path ./tools/bin
 hide ~/wiki/private
 ro-file ~/notes/context.md
 rw-file ./generated/result.json
@@ -546,6 +561,9 @@ no-host-root
 
 ro DIR
 rw DIR
+path DIR
+ro-path DIR
+rw-path DIR
 hide DIR
 ro-file FILE
 rw-file FILE
@@ -564,10 +582,15 @@ CLI options
 
 Later layers override earlier scalar settings such as `profile`, `home`,
 `host-root`, `agent-tools`, and `ssh-dir`. Directory binds, hidden directories,
-file binds, and persist directives are additive. Hidden directories are applied
-after directory binds, and file binds are applied after hidden directories. A
-file bind can therefore expose one file inside an otherwise hidden directory.
-If the same file is listed both ways, read-only wins.
+file binds, PATH directories, and persist directives are additive. `path` is an
+alias for `ro-path`; both bind a directory read-only and add it to `PATH`, while
+`rw-path` uses a writable bind. PATH additions from later layers are searched
+first. Within one file or command line, later additions are searched first.
+When the same canonical directory is added more than once, only its
+highest-precedence addition and access mode are retained. Hidden directories
+are applied after directory binds, and file binds are applied after hidden
+directories. A file bind can therefore expose one file inside an otherwise
+hidden directory. If the same file is listed both ways, read-only wins.
 
 ## Project Config
 
@@ -617,7 +640,9 @@ and require typing `allow`.
 Project config and project presets also require typing `allow` for settings
 that can broaden access: `home read/write`, `profile local/external`,
 `cwd write`, `host-root read/system`, `net on`, `real-ssh`, `agent-tools read/write`,
-`agent-tools-dir`, and `agent`. This includes selecting another agent's state
+`agent-tools-dir`, `agent`, and all `path`/`ro-path`/`rw-path` additions. PATH
+directories are always dangerous because they can shadow commands, including
+the command Limen launches. This includes selecting another agent's state
 bucket or exposing a custom tools directory. These checks apply even if a
 later setting or CLI option overrides the directive. `--yes-project-config`
 does not approve these settings; use `--allow-dangerous-project-config` to
@@ -746,6 +771,18 @@ Disable shared tools:
 ```sh
 limen --agent-tools none -- codex
 ```
+
+For tools kept elsewhere, add their executable directory directly:
+
+```text
+path ~/tools/bin
+rw-path ./project-tools/bin
+```
+
+These explicit entries precede the shared-tools directory, Limen's per-agent
+wrapper directory, and the inherited `PATH`. Multiple entries use the
+configuration precedence rules described above. PATH directories must already
+exist and cannot contain `:`.
 
 ## Environment
 

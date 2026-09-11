@@ -107,6 +107,15 @@ Options:
       May be repeated.
       Supports shell brace expansion.
 
+  --path DIR...
+  --ro-path DIR...
+      Bind one or more existing directories read-only and prepend them to
+      PATH. May be repeated. --path is an alias for --ro-path.
+
+  --rw-path DIR...
+      Bind one or more existing directories read-write and prepend them to
+      PATH. May be repeated. Later additions have higher PATH precedence.
+
   --hide DIR...
       Hide one or more existing directories behind empty read-only mounts.
       May be repeated. File binds can expose selected files from inside them.
@@ -212,7 +221,8 @@ Options:
 
   -n, --dry-run
       Print a readable sandbox plan and exit without running it.
-      Shows permission sources, mount order, and overlapping mounts.
+      Shows permission sources, PATH precedence, mount order, and overlapping
+      mounts.
       Does not create directories or state; policy approval still applies.
 
   -h, --help
@@ -690,6 +700,7 @@ print_mount_plan() {
 
 print_dry_run() {
   local network_status="enabled"
+  local i
 
   if [[ "$NET_MODE" == "0" ]]; then
     network_status="disabled"
@@ -721,6 +732,16 @@ print_dry_run() {
     printf '  preset: %s %s\n' "$PRESET_SOURCE" "$PRESET_FILE"
   fi
   printf '\n'
+
+  if [[ "${#EFFECTIVE_PATH_DIRS[@]}" -gt 0 ]]; then
+    printf 'PATH additions (highest precedence first):\n'
+    for i in "${!EFFECTIVE_PATH_DIRS[@]}"; do
+      printf '  %s [%s; %s]\n' "${EFFECTIVE_PATH_DIRS[$i]}" \
+        "${EFFECTIVE_PATH_MODES[$i]}" "${EFFECTIVE_PATH_ORIGINS[$i]}"
+    done
+    printf '  (then shared tools, agent wrappers, and inherited PATH)\n'
+    printf '\n'
+  fi
 
   printf 'SSH:\n'
   if [[ "$REAL_SSH" == "1" ]]; then
@@ -854,6 +875,10 @@ write_init_config() {
 
 # Read-write project directories to expose inside the sandbox.
 # rw ./generated
+
+# Bind executable directories and add them to PATH. "path" is read-only.
+# path ~/tools/bin
+# rw-path ./tools/bin
 
 # Hide a directory even when its parent is exposed.
 # hide ~/wiki/private
@@ -1130,7 +1155,7 @@ parse_limen_file() {
     value="$(trim_line "$rest")"
 
     case "$mode" in
-      ro|rw|hide|ssh-dir|agent-tools-dir)
+      ro|rw|path|ro-path|rw-path|hide|ssh-dir|agent-tools-dir)
         [[ -n "$value" ]] || die "$kind entry requires a path at $file:$line_no: $line"
         expanded="$(realpath_ms "$(expand_config_path "$value")")"
         resolved="$(realpath_m "$expanded")"
@@ -1151,6 +1176,12 @@ parse_limen_file() {
             ;;
           rw)
             out_args+=(--rw "$expanded")
+            ;;
+          path|ro-path)
+            out_args+=(--ro-path "$expanded")
+            ;;
+          rw-path)
+            out_args+=(--rw-path "$expanded")
             ;;
           hide)
             out_args+=(--hide "$expanded")
@@ -1226,6 +1257,13 @@ check_project_config_binds() {
       --ro|--rw|--ro-file|--rw-file|--ssh-dir)
         path="${args_ref[$((i + 1))]}"
         ((i += 2))
+        ;;
+      --ro-path|--rw-path)
+        path="${args_ref[$((i + 1))]}"
+        policy_settings+=("${mode#--} $path")
+        has_dangerous=1
+        ((i += 2))
+        continue
         ;;
       --home|--profile|--cwd|--host-root|--agent-tools|--agent-tools-dir|--agent|--persist|--cwd-alias)
         value="${args_ref[$((i + 1))]}"
@@ -1512,7 +1550,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--hide|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--ro-path|--rw-path|--hide|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1533,6 +1571,12 @@ PRESET_DIR="$LIMEN_CONFIG_HOME/presets"
 
 EXTRA_BINDS=()
 EXTRA_RO_BINDS=()
+PATH_INPUTS=()
+PATH_MODES=()
+PATH_ORIGINS=()
+EFFECTIVE_PATH_DIRS=()
+EFFECTIVE_PATH_MODES=()
+EFFECTIVE_PATH_ORIGINS=()
 EXTRA_HIDDEN_DIRS=()
 EXTRA_RW_FILES=()
 EXTRA_RO_FILES=()
@@ -1767,6 +1811,36 @@ while [[ $# -gt 0 ]]; do
       done
 
       [[ "$got_ro_bind" == "1" ]] || die "$ro_bind_option requires at least one path"
+      ;;
+
+    --path|--ro-path|--rw-path)
+      path_option="$1"
+      path_mode=ro
+      [[ "$path_option" != "--rw-path" ]] || path_mode=rw
+      shift
+      [[ $# -gt 0 ]] || die "$path_option requires at least one path"
+
+      got_path=0
+      while [[ $# -gt 0 ]]; do
+        if is_wrapper_option "$1"; then
+          break
+        fi
+
+        case "$1" in
+          -*)
+            die "unknown option while parsing $path_option: $1"
+            ;;
+          *)
+            PATH_INPUTS+=("$1")
+            PATH_MODES+=("$path_mode")
+            PATH_ORIGINS+=("$CURRENT_ORIGIN")
+            got_path=1
+            shift
+            ;;
+        esac
+      done
+
+      [[ "$got_path" == "1" ]] || die "$path_option requires at least one path"
       ;;
 
     --hide)
@@ -2362,10 +2436,34 @@ add_persist_bind() {
   MOUNT_ORIGINS["binds|$((${#BIND_ARGS[@]} - 3))"]="$2"
 }
 
+resolve_path_directories() {
+  local index input configured resolved
+  declare -A seen=()
+
+  # Inputs arrive from lowest to highest-precedence configuration layer. Walk
+  # backwards so duplicate canonical directories retain their last addition.
+  for ((index = ${#PATH_INPUTS[@]} - 1; index >= 0; index--)); do
+    input="${PATH_INPUTS[$index]}"
+    configured="$(realpath_ms "$input")"
+    [[ "$configured" != *:* ]] || die "PATH directory cannot contain a colon: $configured${BIND_DETAILS[$configured]:-}"
+    [[ -d "$configured" ]] || die "PATH directory is not an available directory: $configured${BIND_DETAILS[$configured]:-}"
+    resolved="$(realpath_m "$configured")"
+    if [[ -n "${seen[$resolved]:-}" ]]; then
+      continue
+    fi
+    seen["$resolved"]=1
+    EFFECTIVE_PATH_DIRS+=("$configured")
+    EFFECTIVE_PATH_MODES+=("${PATH_MODES[$index]}")
+    EFFECTIVE_PATH_ORIGINS+=("${PATH_ORIGINS[$index]}")
+  done
+}
+
 CWD_MOUNT_PATH="${CWD_ALIAS:-$PROJECT}"
 if [[ -d "$REAL_HOME/.tools" ]]; then
   add_ro_bind "$REAL_HOME/.tools"
 fi
+
+resolve_path_directories
 
 PROJECT_BIND_ARGS=()
 case "$CWD_MODE" in
@@ -2393,6 +2491,16 @@ case "$CWD_MODE" in
     die "internal error: invalid CWD_MODE: $CWD_MODE"
     ;;
 esac
+
+# Mount lower-precedence PATH entries first so a later declaration also wins
+# if two configured directories overlap in the mount plan.
+for ((index = ${#EFFECTIVE_PATH_DIRS[@]} - 1; index >= 0; index--)); do
+  if [[ "${EFFECTIVE_PATH_MODES[$index]}" == "rw" ]]; then
+    add_rw_bind "${EFFECTIVE_PATH_DIRS[$index]}" "${EFFECTIVE_PATH_ORIGINS[$index]}"
+  else
+    add_ro_bind "${EFFECTIVE_PATH_DIRS[$index]}" "${EFFECTIVE_PATH_ORIGINS[$index]}"
+  fi
+done
 
 for index in "${!EXTRA_BINDS[@]}"; do
   add_rw_bind "${EXTRA_BINDS[$index]}" "${BIND_ORIGINS[rw|$index]}"
@@ -2515,6 +2623,9 @@ PATH_VALUE="$AGENT_BIN:$PATH"
 if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
   PATH_VALUE="$AGENT_TOOLS_DIR/bin:$PATH_VALUE"
 fi
+for ((index = ${#EFFECTIVE_PATH_DIRS[@]} - 1; index >= 0; index--)); do
+  PATH_VALUE="${EFFECTIVE_PATH_DIRS[$index]}:$PATH_VALUE"
+done
 
 BWRAP_CMD=(
   bwrap

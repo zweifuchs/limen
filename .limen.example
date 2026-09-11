@@ -12,6 +12,10 @@
 # rw ./generated
 # rw ~/tmp
 
+# Bind executable directories and add them to PATH. "path" is read-only.
+# path ~/tools/bin
+# rw-path ./tools/bin
+
 # Individual existing regular files to expose at the same sandbox paths.
 # ro-file ~/notes/context.md
 # rw-file ./generated/result.json

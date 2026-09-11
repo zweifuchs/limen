@@ -9,6 +9,7 @@ runtime_file=""
 runtime_bind_root=""
 runtime_bind_pid=""
 runtime_hidden_root=""
+runtime_path_root=""
 cleanup() {
   if [[ -n "$runtime_bind_pid" ]]; then
     kill "$runtime_bind_pid" 2>/dev/null || true
@@ -23,6 +24,9 @@ cleanup() {
   fi
   if [[ -n "$runtime_hidden_root" ]]; then
     rm -rf "$runtime_hidden_root"
+  fi
+  if [[ -n "$runtime_path_root" ]]; then
+    rm -rf "$runtime_path_root"
   fi
 }
 trap cleanup EXIT
@@ -104,6 +108,8 @@ assert_contains "$help" "--version" "help includes version"
 assert_contains "$help" "--ro-file FILE..." "help includes read-only files"
 assert_contains "$help" "--rw-file FILE..." "help includes writable files"
 assert_contains "$help" "--hide DIR..." "help includes hidden directories"
+assert_contains "$help" "--ro-path DIR..." "help includes read-only PATH directories"
+assert_contains "$help" "--rw-path DIR..." "help includes writable PATH directories"
 
 version="$(run_limen --version)"
 [[ "$version" == "limen 0.1.0" ]] || fail "version output"
@@ -118,6 +124,7 @@ assert_contains "$init_output" "created .limen/config" "init creates config"
 [[ ! -e "$init_project/.limen/ssh" ]] || fail "init does not create ssh by default"
 assert_contains "$(cat "$init_project/.limen/config")" "ro-file ~/notes/context.md" "init config documents file binds"
 assert_contains "$(cat "$init_project/.limen/config")" "hide ~/wiki/private" "init config documents hidden directories"
+assert_contains "$(cat "$init_project/.limen/config")" "path ~/tools/bin" "init config documents PATH directories"
 ok "init keeps ssh unchanged"
 
 migrate_project="$tmp/migrate-project"
@@ -311,6 +318,40 @@ if missing_file_bind_cmd="$(run_dry --ro-file "$missing_file" -- bash 2>&1)"; th
 fi
 assert_contains "$missing_file_bind_cmd" "ro-file source is not a regular file: $missing_file" "missing read-only file rejected"
 
+path_a="$tmp/path-a"
+path_b="$tmp/path-b"
+path_c="$tmp/path-c"
+path_d="$tmp/path-d"
+path_e="$tmp/path-e"
+mkdir -p "$path_a" "$path_b" "$path_c" "$path_d" "$path_e" "$xdg_config/limen/presets"
+cat > "$xdg_config/limen/config" <<CONFIG
+path $path_a
+CONFIG
+cat > "$xdg_config/limen/presets/path-order" <<PRESET
+path $path_b
+rw-path $path_c
+---
+bash
+PRESET
+path_order_output="$(run_limen --no-project-config --dry-run -C "$project" -p path-order \
+  --path "$path_d" --rw-path "$path_e")"
+assert_contains "$path_order_output" \
+  "  $path_e [rw; CLI]"$'\n'"  $path_d [ro; CLI]"$'\n'"  $path_c [rw; user preset $xdg_config/limen/presets/path-order]"$'\n'"  $path_b [ro; user preset $xdg_config/limen/presets/path-order]"$'\n'"  $path_a [ro; global config $xdg_config/limen/config]" \
+  "PATH additions follow layer and declaration precedence"
+rm "$xdg_config/limen/config"
+
+path_a_link="$tmp/path-a-link"
+ln -s "$path_a" "$path_a_link"
+path_duplicate_output="$(run_dry --rw-path "$path_a_link" --path "$path_a" -- bash)"
+assert_contains "$path_duplicate_output" "  $path_a [ro; CLI]" "last canonical PATH duplicate wins"
+assert_not_contains "$path_duplicate_output" "$path_a_link [rw; CLI]" "lower-precedence PATH duplicate removed"
+
+missing_path="$tmp/missing-path"
+if missing_path_output="$(run_dry --path "$missing_path" -- bash 2>&1)"; then
+  fail "missing PATH directory rejected"
+fi
+assert_contains "$missing_path_output" "PATH directory is not an available directory: $missing_path" "missing PATH directory rejected"
+
 file_symlink="$tmp/file-symlink"
 ln -s "$ro_file" "$file_symlink"
 if symlink_file_bind_cmd="$(run_dry --ro-file "$file_symlink" -- bash 2>&1)"; then
@@ -319,6 +360,21 @@ fi
 assert_contains "$symlink_file_bind_cmd" "ro-file source must not be a symlink: $file_symlink" "symlink file bind rejected"
 
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1; then
+  runtime_path_root="$(mktemp -d "$ROOT/.limen-runtime-path.XXXXXX")"
+  runtime_path_low="$runtime_path_root/low"
+  runtime_path_high="$runtime_path_root/high"
+  mkdir -p "$runtime_path_low" "$runtime_path_high"
+  printf '#!/bin/sh\nprintf "lower"\n' > "$runtime_path_low/limen-path-order"
+  printf '#!/bin/sh\nprintf "higher"\n' > "$runtime_path_high/limen-path-order"
+  chmod 755 "$runtime_path_low/limen-path-order" "$runtime_path_high/limen-path-order"
+  path_runtime_output="$(run_limen --no-project-config -C "$ROOT" \
+    --path "$runtime_path_low" --rw-path "$runtime_path_high" -- limen-path-order)"
+  [[ "$path_runtime_output" == higher ]] || fail "later PATH directory runtime precedence"
+  touch_output="$(run_limen --no-project-config -C "$ROOT" --rw-path "$runtime_path_high" -- \
+    /bin/sh -c 'touch "$1/created"; test -f "$1/created"; printf writable' sh "$runtime_path_high")"
+  [[ "$touch_output" == writable ]] || fail "writable PATH directory runtime access"
+  ok "PATH directory runtime precedence and write access"
+
   runtime_hidden_root="$(mktemp -d "$ROOT/.limen-runtime-hidden.XXXXXX")"
   runtime_project="$runtime_hidden_root/project"
   mkdir -p "$runtime_project/restricted" "$runtime_hidden_root/sibling"
@@ -783,7 +839,8 @@ for policy_source in config preset; do
   for directive in \
     'home write' 'home read' 'real-ssh' 'profile local' 'profile external' \
     'cwd write' 'host-root read' 'host-root system' 'net on' 'agent-tools write' \
-    'agent-tools read' 'agent-tools-dir ~' 'agent another-agent'; do
+    'agent-tools read' 'agent-tools-dir ~' 'agent another-agent' \
+    "path $path_a" "ro-path $path_b" "rw-path $path_c"; do
     printf '%s\n' "$directive" > "$policy_file"
     for approval in prompt yes; do
       approval_args=()
