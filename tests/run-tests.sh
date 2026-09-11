@@ -108,8 +108,9 @@ assert_contains "$help" "--version" "help includes version"
 assert_contains "$help" "--ro-file FILE..." "help includes read-only files"
 assert_contains "$help" "--rw-file FILE..." "help includes writable files"
 assert_contains "$help" "--hide DIR..." "help includes hidden directories"
-assert_contains "$help" "--ro-path DIR..." "help includes read-only PATH directories"
-assert_contains "$help" "--rw-path DIR..." "help includes writable PATH directories"
+assert_contains "$help" "--path DIR..." "help includes PATH additions"
+assert_contains "$help" "--env NAME=VALUE" "help includes environment settings"
+assert_contains "$help" "--unset-env NAME" "help includes environment removal"
 
 version="$(run_limen --version)"
 [[ "$version" == "limen 0.1.0" ]] || fail "version output"
@@ -125,6 +126,7 @@ assert_contains "$init_output" "created .limen/config" "init creates config"
 assert_contains "$(cat "$init_project/.limen/config")" "ro-file ~/notes/context.md" "init config documents file binds"
 assert_contains "$(cat "$init_project/.limen/config")" "hide ~/wiki/private" "init config documents hidden directories"
 assert_contains "$(cat "$init_project/.limen/config")" "path ~/tools/bin" "init config documents PATH directories"
+assert_contains "$(cat "$init_project/.limen/config")" "env NODE_ENV=development" "init config documents environment settings"
 ok "init keeps ssh unchanged"
 
 migrate_project="$tmp/migrate-project"
@@ -329,28 +331,58 @@ path $path_a
 CONFIG
 cat > "$xdg_config/limen/presets/path-order" <<PRESET
 path $path_b
-rw-path $path_c
+path $path_c
 ---
 bash
 PRESET
 path_order_output="$(run_limen --no-project-config --dry-run -C "$project" -p path-order \
-  --path "$path_d" --rw-path "$path_e")"
+  --path "$path_d" --path "$path_e")"
 assert_contains "$path_order_output" \
-  "  $path_e [rw; CLI]"$'\n'"  $path_d [ro; CLI]"$'\n'"  $path_c [rw; user preset $xdg_config/limen/presets/path-order]"$'\n'"  $path_b [ro; user preset $xdg_config/limen/presets/path-order]"$'\n'"  $path_a [ro; global config $xdg_config/limen/config]" \
+  "  $path_e [CLI]"$'\n'"  $path_d [CLI]"$'\n'"  $path_c [user preset $xdg_config/limen/presets/path-order]"$'\n'"  $path_b [user preset $xdg_config/limen/presets/path-order]"$'\n'"  $path_a [global config $xdg_config/limen/config]" \
   "PATH additions follow layer and declaration precedence"
 rm "$xdg_config/limen/config"
 
-path_a_link="$tmp/path-a-link"
-ln -s "$path_a" "$path_a_link"
-path_duplicate_output="$(run_dry --rw-path "$path_a_link" --path "$path_a" -- bash)"
-assert_contains "$path_duplicate_output" "  $path_a [ro; CLI]" "last canonical PATH duplicate wins"
-assert_not_contains "$path_duplicate_output" "$path_a_link [rw; CLI]" "lower-precedence PATH duplicate removed"
+cat > "$xdg_config/limen/config" <<CONFIG
+path $path_a
+CONFIG
+path_duplicate_output="$(run_limen --no-project-config --dry-run -C "$project" --path "$path_a" -- bash)"
+assert_contains "$path_duplicate_output" \
+  "PATH additions (highest precedence first):"$'\n'"  $path_a [CLI]"$'\n'"  (then shared tools" \
+  "last duplicate PATH addition wins"
+assert_not_contains "$path_duplicate_output" "$path_a [global config" "lower-precedence PATH duplicate removed"
+rm "$xdg_config/limen/config"
 
 missing_path="$tmp/missing-path"
-if missing_path_output="$(run_dry --path "$missing_path" -- bash 2>&1)"; then
-  fail "missing PATH directory rejected"
+missing_path_output="$(run_dry --path "$missing_path" -- bash)"
+assert_contains "$missing_path_output" "  $missing_path [CLI]" "missing PATH entry allowed"
+
+cat > "$xdg_config/limen/config" <<'CONFIG'
+env COLOR=global-secret
+env REMOVE_ME=global-secret
+CONFIG
+cat > "$xdg_config/limen/presets/env-order" <<'PRESET'
+env COLOR=preset-secret
+unset-env REMOVE_ME
+---
+bash
+PRESET
+env_order_output="$(run_limen --no-project-config --dry-run -C "$project" -p env-order \
+  --env COLOR=cli-secret --env EMPTY= --unset-env INHERITED)"
+assert_contains "$env_order_output" \
+  "  INHERITED [unset; CLI]"$'\n'"  EMPTY=<redacted> [set; CLI]"$'\n'"  COLOR=<redacted> [set; CLI]"$'\n'"  REMOVE_ME [unset; user preset $xdg_config/limen/presets/env-order]" \
+  "environment overrides follow per-variable precedence"
+assert_not_contains "$env_order_output" "cli-secret" "dry run redacts environment values"
+assert_not_contains "$env_order_output" "global-secret" "dry run redacts overridden environment values"
+rm "$xdg_config/limen/config"
+
+if managed_env_output="$(run_dry --env PATH=/special/bin -- bash 2>&1)"; then
+  fail "managed PATH environment override rejected"
 fi
-assert_contains "$missing_path_output" "PATH directory is not an available directory: $missing_path" "missing PATH directory rejected"
+assert_contains "$managed_env_output" "PATH is managed by limen; use path to extend it" "managed PATH environment override rejected"
+if invalid_env_output="$(run_dry --env 1INVALID=value -- bash 2>&1)"; then
+  fail "invalid environment name rejected"
+fi
+assert_contains "$invalid_env_output" "invalid environment variable name: 1INVALID" "invalid environment name rejected"
 
 file_symlink="$tmp/file-symlink"
 ln -s "$ro_file" "$file_symlink"
@@ -367,13 +399,20 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   printf '#!/bin/sh\nprintf "lower"\n' > "$runtime_path_low/limen-path-order"
   printf '#!/bin/sh\nprintf "higher"\n' > "$runtime_path_high/limen-path-order"
   chmod 755 "$runtime_path_low/limen-path-order" "$runtime_path_high/limen-path-order"
-  path_runtime_output="$(run_limen --no-project-config -C "$ROOT" \
-    --path "$runtime_path_low" --rw-path "$runtime_path_high" -- limen-path-order)"
+  path_runtime_output="$(run_limen --no-project-config -C "$ROOT" --cwd read \
+    --rw "$runtime_path_high" --path "$runtime_path_low" --path "$runtime_path_high" -- limen-path-order)"
   [[ "$path_runtime_output" == higher ]] || fail "later PATH directory runtime precedence"
-  touch_output="$(run_limen --no-project-config -C "$ROOT" --rw-path "$runtime_path_high" -- \
+  touch_output="$(run_limen --no-project-config -C "$ROOT" --cwd read \
+    --rw "$runtime_path_high" --path "$runtime_path_high" -- \
     /bin/sh -c 'touch "$1/created"; test -f "$1/created"; printf writable' sh "$runtime_path_high")"
   [[ "$touch_output" == writable ]] || fail "writable PATH directory runtime access"
   ok "PATH directory runtime precedence and write access"
+
+  env_runtime_output="$(LIMEN_TEST_REMOVE=host run_limen --no-project-config -C "$ROOT" \
+    --env LIMEN_TEST_SET=inside --unset-env LIMEN_TEST_REMOVE -- \
+    /bin/sh -c 'test "$LIMEN_TEST_SET" = inside; test -z "${LIMEN_TEST_REMOVE+x}"; printf environment')"
+  [[ "$env_runtime_output" == environment ]] || fail "environment set and unset runtime behavior"
+  ok "environment set and unset runtime behavior"
 
   runtime_hidden_root="$(mktemp -d "$ROOT/.limen-runtime-hidden.XXXXXX")"
   runtime_project="$runtime_hidden_root/project"
@@ -840,7 +879,8 @@ for policy_source in config preset; do
     'home write' 'home read' 'real-ssh' 'profile local' 'profile external' \
     'cwd write' 'host-root read' 'host-root system' 'net on' 'agent-tools write' \
     'agent-tools read' 'agent-tools-dir ~' 'agent another-agent' \
-    "path $path_a" "ro-path $path_b" "rw-path $path_c"; do
+    "path $path_a" \
+    'env TEST_SETTING=secret' 'unset-env TEST_SETTING'; do
     printf '%s\n' "$directive" > "$policy_file"
     for approval in prompt yes; do
       approval_args=()

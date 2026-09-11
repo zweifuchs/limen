@@ -12,9 +12,12 @@
 # rw ./generated
 # rw ~/tmp
 
-# Bind executable directories and add them to PATH. "path" is read-only.
+# Add executable directories to PATH. Use ro/rw separately for access.
 # path ~/tools/bin
-# rw-path ./tools/bin
+
+# Set or remove inherited environment variables inside the sandbox.
+# env NODE_ENV=development
+# unset-env SSH_AUTH_SOCK
 
 # Individual existing regular files to expose at the same sandbox paths.
 # ro-file ~/notes/context.md

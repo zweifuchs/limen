@@ -1,6 +1,6 @@
 ---
 name: limen-project-setup
-description: Analyze a project and create, audit, or update its project-local Limen setup. Use when asked to design, generate, revise, or validate .limen, .limen/config, .limen/presets, project-local presets with default commands, or a complete .limen/ directory, including deciding ro/rw/path/ro-path/rw-path/hide/ro-file/rw-file/persist/profile/net/workspace/agent-tools directives and whether project-local SSH should be configured with ssh-dir .limen/ssh.
+description: Analyze a project and create, audit, or update its project-local Limen setup. Use when asked to design, generate, revise, or validate .limen, .limen/config, .limen/presets, project-local presets with default commands, or a complete .limen/ directory, including deciding ro/rw/path/env/unset-env/hide/ro-file/rw-file/persist/profile/net/workspace/agent-tools directives and whether project-local SSH should be configured with ssh-dir .limen/ssh.
 ---
 
 # Limen Project Setup
@@ -42,8 +42,8 @@ needed.
      shown to the user before writing.
    - Find nested `.limen` files, `.limen/config` files, and `.limen/presets/*`
      under the project. Read directive lines and extract referenced `ro`, `rw`,
-     `path`, `ro-path`, `rw-path`, `hide`, `ro-file`, `rw-file`, `ssh-dir`, and
-     `agent-tools-dir` paths.
+     `path`, `hide`, `ro-file`, `rw-file`, `ssh-dir`, and `agent-tools-dir`
+     paths.
    - Group nested Limen references as internal, external, missing, and
      sensitive/dangerous. Surface them even when they are already visible inside
      the project, because their referenced paths may not be visible to the
@@ -66,11 +66,15 @@ needed.
      profile.
    - Add `ro DIR` for external reference material the agent should inspect but
      not modify, such as docs, notes, model files, or shared local resources.
-   - Add `path DIR` (or its explicit alias `ro-path DIR`) for an existing
-     executable directory that should be mounted read-only and prepended to
-     `PATH`. Use `rw-path DIR` only when the sandbox must install or update
-     executables there. Project-local PATH additions always require dangerous
-     approval because they can shadow commands.
+   - Add `path DIR` to prepend an executable lookup directory without changing
+     filesystem access. Pair it with `ro DIR` or `rw DIR` when an external
+     directory also needs to be exposed. Project-local PATH additions always
+     require dangerous approval because they can shadow commands.
+   - Add `env NAME=VALUE` for literal sandbox environment settings and
+     `unset-env NAME` to remove inherited variables. Do not use them for
+     Limen-managed variables such as `HOME`, `PATH`, or the XDG state paths;
+     use the `path` directive above to extend executable lookup. Project-local
+     environment changes always require dangerous approval.
    - Add `hide DIR` to mask an existing sensitive subdirectory of an otherwise
      exposed directory, such as `ro ~/wiki` plus `hide ~/wiki/private`. The
      hidden directory appears empty and read-only. Hidden directories are
@@ -128,9 +132,9 @@ needed.
      sensitive material, or requires creating/deleting/moving non-Limen project
      files.
    - For ambiguous items, present a short proposed config and explain each
-     `ro`, `rw`, `path`, `ro-path`, `rw-path`, `hide`, `ro-file`, `rw-file`,
-     `persist`, `profile`, `cwd`, `home`, `net`, `workspace`, `agent-tools`,
-     and `ssh-dir` directive.
+     `ro`, `rw`, `path`, `env`, `unset-env`, `hide`,
+     `ro-file`, `rw-file`, `persist`, `profile`, `cwd`, `home`, `net`,
+     `workspace`, `agent-tools`, and `ssh-dir` directive.
    - Do not write ambiguous external symlink targets, nested Limen references,
      or SSH choices until the user has selected `ro`, `rw`, `hide`, SSH mode, or
      ignore.
@@ -240,8 +244,8 @@ no-host-root
 ro DIR
 rw DIR
 path DIR
-ro-path DIR
-rw-path DIR
+env NAME=VALUE
+unset-env NAME
 hide DIR
 ro-file FILE
 rw-file FILE

@@ -108,13 +108,17 @@ Options:
       Supports shell brace expansion.
 
   --path DIR...
-  --ro-path DIR...
-      Bind one or more existing directories read-only and prepend them to
-      PATH. May be repeated. --path is an alias for --ro-path.
+      Prepend one or more directories to PATH without changing filesystem
+      access. May be repeated. Use --ro or --rw separately when needed.
+      Later additions have higher PATH precedence.
 
-  --rw-path DIR...
-      Bind one or more existing directories read-write and prepend them to
-      PATH. May be repeated. Later additions have higher PATH precedence.
+  --env NAME=VALUE
+      Set an environment variable inside the sandbox. May be repeated.
+      Values are literal and are not evaluated by a shell.
+
+  --unset-env NAME
+      Remove an inherited environment variable inside the sandbox.
+      May be repeated.
 
   --hide DIR...
       Hide one or more existing directories behind empty read-only mounts.
@@ -736,10 +740,24 @@ print_dry_run() {
   if [[ "${#EFFECTIVE_PATH_DIRS[@]}" -gt 0 ]]; then
     printf 'PATH additions (highest precedence first):\n'
     for i in "${!EFFECTIVE_PATH_DIRS[@]}"; do
-      printf '  %s [%s; %s]\n' "${EFFECTIVE_PATH_DIRS[$i]}" \
-        "${EFFECTIVE_PATH_MODES[$i]}" "${EFFECTIVE_PATH_ORIGINS[$i]}"
+      printf '  %s [%s]\n' "${EFFECTIVE_PATH_DIRS[$i]}" \
+        "${EFFECTIVE_PATH_ORIGINS[$i]}"
     done
     printf '  (then shared tools, agent wrappers, and inherited PATH)\n'
+    printf '\n'
+  fi
+
+  if [[ "${#EFFECTIVE_ENV_NAMES[@]}" -gt 0 ]]; then
+    printf 'Environment overrides (highest precedence retained):\n'
+    for i in "${!EFFECTIVE_ENV_NAMES[@]}"; do
+      if [[ "${EFFECTIVE_ENV_ACTIONS[$i]}" == "set" ]]; then
+        printf '  %s=<redacted> [set; %s]\n' \
+          "${EFFECTIVE_ENV_NAMES[$i]}" "${EFFECTIVE_ENV_ORIGINS[$i]}"
+      else
+        printf '  %s [unset; %s]\n' \
+          "${EFFECTIVE_ENV_NAMES[$i]}" "${EFFECTIVE_ENV_ORIGINS[$i]}"
+      fi
+    done
     printf '\n'
   fi
 
@@ -876,9 +894,12 @@ write_init_config() {
 # Read-write project directories to expose inside the sandbox.
 # rw ./generated
 
-# Bind executable directories and add them to PATH. "path" is read-only.
+# Add executable directories to PATH. Use ro/rw separately for access.
 # path ~/tools/bin
-# rw-path ./tools/bin
+
+# Set or remove inherited environment variables inside the sandbox.
+# env NODE_ENV=development
+# unset-env SSH_AUTH_SOCK
 
 # Hide a directory even when its parent is exposed.
 # hide ~/wiki/private
@@ -1155,7 +1176,7 @@ parse_limen_file() {
     value="$(trim_line "$rest")"
 
     case "$mode" in
-      ro|rw|path|ro-path|rw-path|hide|ssh-dir|agent-tools-dir)
+      ro|rw|hide|ssh-dir|agent-tools-dir)
         [[ -n "$value" ]] || die "$kind entry requires a path at $file:$line_no: $line"
         expanded="$(realpath_ms "$(expand_config_path "$value")")"
         resolved="$(realpath_m "$expanded")"
@@ -1177,12 +1198,6 @@ parse_limen_file() {
           rw)
             out_args+=(--rw "$expanded")
             ;;
-          path|ro-path)
-            out_args+=(--ro-path "$expanded")
-            ;;
-          rw-path)
-            out_args+=(--rw-path "$expanded")
-            ;;
           hide)
             out_args+=(--hide "$expanded")
             ;;
@@ -1193,6 +1208,19 @@ parse_limen_file() {
             out_args+=(--agent-tools-dir "$resolved")
             ;;
         esac
+        ;;
+      path)
+        [[ -n "$value" ]] || die "$kind path entry requires a directory at $file:$line_no: $line"
+        expanded="$(realpath_ms "$(expand_config_path "$value")")"
+        out_args+=(--path "$expanded")
+        ;;
+      env)
+        [[ -n "$value" && "$value" == *=* ]] || die "$kind env entry requires NAME=VALUE at $file:$line_no: $line"
+        out_args+=(--env "$value")
+        ;;
+      unset-env)
+        [[ -n "$value" ]] || die "$kind unset-env entry requires NAME at $file:$line_no: $line"
+        out_args+=(--unset-env "$value")
         ;;
       ro-file|rw-file)
         [[ -n "$value" ]] || die "$kind entry requires a file at $file:$line_no: $line"
@@ -1237,6 +1265,7 @@ check_project_config_binds() {
   local dangerous
   local has_dangerous=0
   local mode
+  local name
   local value
   local policy_settings=()
 
@@ -1258,9 +1287,24 @@ check_project_config_binds() {
         path="${args_ref[$((i + 1))]}"
         ((i += 2))
         ;;
-      --ro-path|--rw-path)
+      --path)
         path="${args_ref[$((i + 1))]}"
-        policy_settings+=("${mode#--} $path")
+        policy_settings+=("path $path")
+        has_dangerous=1
+        ((i += 2))
+        continue
+        ;;
+      --env)
+        value="${args_ref[$((i + 1))]}"
+        name="${value%%=*}"
+        policy_settings+=("env $name=<redacted>")
+        has_dangerous=1
+        ((i += 2))
+        continue
+        ;;
+      --unset-env)
+        name="${args_ref[$((i + 1))]}"
+        policy_settings+=("unset-env $name")
         has_dangerous=1
         ((i += 2))
         continue
@@ -1550,7 +1594,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--ro-path|--rw-path|--hide|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--env|--unset-env|--hide|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1572,11 +1616,17 @@ PRESET_DIR="$LIMEN_CONFIG_HOME/presets"
 EXTRA_BINDS=()
 EXTRA_RO_BINDS=()
 PATH_INPUTS=()
-PATH_MODES=()
 PATH_ORIGINS=()
 EFFECTIVE_PATH_DIRS=()
-EFFECTIVE_PATH_MODES=()
 EFFECTIVE_PATH_ORIGINS=()
+ENV_NAMES=()
+ENV_VALUES=()
+ENV_ACTIONS=()
+ENV_ORIGINS=()
+EFFECTIVE_ENV_NAMES=()
+EFFECTIVE_ENV_VALUES=()
+EFFECTIVE_ENV_ACTIONS=()
+EFFECTIVE_ENV_ORIGINS=()
 EXTRA_HIDDEN_DIRS=()
 EXTRA_RW_FILES=()
 EXTRA_RO_FILES=()
@@ -1813,12 +1863,9 @@ while [[ $# -gt 0 ]]; do
       [[ "$got_ro_bind" == "1" ]] || die "$ro_bind_option requires at least one path"
       ;;
 
-    --path|--ro-path|--rw-path)
-      path_option="$1"
-      path_mode=ro
-      [[ "$path_option" != "--rw-path" ]] || path_mode=rw
+    --path)
       shift
-      [[ $# -gt 0 ]] || die "$path_option requires at least one path"
+      [[ $# -gt 0 ]] || die "--path requires at least one path"
 
       got_path=0
       while [[ $# -gt 0 ]]; do
@@ -1828,11 +1875,10 @@ while [[ $# -gt 0 ]]; do
 
         case "$1" in
           -*)
-            die "unknown option while parsing $path_option: $1"
+            die "unknown option while parsing --path: $1"
             ;;
           *)
             PATH_INPUTS+=("$1")
-            PATH_MODES+=("$path_mode")
             PATH_ORIGINS+=("$CURRENT_ORIGIN")
             got_path=1
             shift
@@ -1840,7 +1886,27 @@ while [[ $# -gt 0 ]]; do
         esac
       done
 
-      [[ "$got_path" == "1" ]] || die "$path_option requires at least one path"
+      [[ "$got_path" == "1" ]] || die "--path requires at least one path"
+      ;;
+
+    --env)
+      shift
+      [[ $# -gt 0 && "$1" == *=* ]] || die "--env requires NAME=VALUE"
+      ENV_NAMES+=("${1%%=*}")
+      ENV_VALUES+=("${1#*=}")
+      ENV_ACTIONS+=(set)
+      ENV_ORIGINS+=("$CURRENT_ORIGIN")
+      shift
+      ;;
+
+    --unset-env)
+      shift
+      [[ $# -gt 0 ]] || die "--unset-env requires NAME"
+      ENV_NAMES+=("$1")
+      ENV_VALUES+=("")
+      ENV_ACTIONS+=(unset)
+      ENV_ORIGINS+=("$CURRENT_ORIGIN")
+      shift
       ;;
 
     --hide)
@@ -2437,24 +2503,58 @@ add_persist_bind() {
 }
 
 resolve_path_directories() {
-  local index input configured resolved
+  local index input configured
   declare -A seen=()
 
   # Inputs arrive from lowest to highest-precedence configuration layer. Walk
-  # backwards so duplicate canonical directories retain their last addition.
+  # backwards so duplicate sandbox paths retain their last addition.
   for ((index = ${#PATH_INPUTS[@]} - 1; index >= 0; index--)); do
     input="${PATH_INPUTS[$index]}"
     configured="$(realpath_ms "$input")"
-    [[ "$configured" != *:* ]] || die "PATH directory cannot contain a colon: $configured${BIND_DETAILS[$configured]:-}"
-    [[ -d "$configured" ]] || die "PATH directory is not an available directory: $configured${BIND_DETAILS[$configured]:-}"
-    resolved="$(realpath_m "$configured")"
-    if [[ -n "${seen[$resolved]:-}" ]]; then
+    [[ "$configured" != *:* ]] || die "PATH directory cannot contain a colon: $configured"
+    if [[ -n "${seen[$configured]:-}" ]]; then
       continue
     fi
-    seen["$resolved"]=1
+    seen["$configured"]=1
     EFFECTIVE_PATH_DIRS+=("$configured")
-    EFFECTIVE_PATH_MODES+=("${PATH_MODES[$index]}")
     EFFECTIVE_PATH_ORIGINS+=("${PATH_ORIGINS[$index]}")
+  done
+}
+
+is_managed_environment_name() {
+  case "$1" in
+    HOME|PATH|PWD|PROJECT|GIT_SSH_COMMAND|XDG_CACHE_HOME|XDG_CONFIG_HOME|XDG_DATA_HOME)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+resolve_environment_overrides() {
+  local index name origin
+  declare -A seen=()
+
+  for ((index = ${#ENV_NAMES[@]} - 1; index >= 0; index--)); do
+    name="${ENV_NAMES[$index]}"
+    origin="${ENV_ORIGINS[$index]}"
+    [[ "$name" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || \
+      die "invalid environment variable name: $name ($origin)"
+    if is_managed_environment_name "$name"; then
+      if [[ "$name" == "PATH" ]]; then
+        die "PATH is managed by limen; use path to extend it ($origin)"
+      fi
+      die "$name is managed by limen and cannot be overridden ($origin)"
+    fi
+    if [[ -n "${seen[$name]:-}" ]]; then
+      continue
+    fi
+    seen["$name"]=1
+    EFFECTIVE_ENV_NAMES+=("$name")
+    EFFECTIVE_ENV_VALUES+=("${ENV_VALUES[$index]}")
+    EFFECTIVE_ENV_ACTIONS+=("${ENV_ACTIONS[$index]}")
+    EFFECTIVE_ENV_ORIGINS+=("$origin")
   done
 }
 
@@ -2464,6 +2564,7 @@ if [[ -d "$REAL_HOME/.tools" ]]; then
 fi
 
 resolve_path_directories
+resolve_environment_overrides
 
 PROJECT_BIND_ARGS=()
 case "$CWD_MODE" in
@@ -2491,16 +2592,6 @@ case "$CWD_MODE" in
     die "internal error: invalid CWD_MODE: $CWD_MODE"
     ;;
 esac
-
-# Mount lower-precedence PATH entries first so a later declaration also wins
-# if two configured directories overlap in the mount plan.
-for ((index = ${#EFFECTIVE_PATH_DIRS[@]} - 1; index >= 0; index--)); do
-  if [[ "${EFFECTIVE_PATH_MODES[$index]}" == "rw" ]]; then
-    add_rw_bind "${EFFECTIVE_PATH_DIRS[$index]}" "${EFFECTIVE_PATH_ORIGINS[$index]}"
-  else
-    add_ro_bind "${EFFECTIVE_PATH_DIRS[$index]}" "${EFFECTIVE_PATH_ORIGINS[$index]}"
-  fi
-done
 
 for index in "${!EXTRA_BINDS[@]}"; do
   add_rw_bind "${EXTRA_BINDS[$index]}" "${BIND_ORIGINS[rw|$index]}"
@@ -2619,6 +2710,15 @@ case "$AGENT_TOOLS_MODE" in
     ;;
 esac
 
+USER_ENV_ARGS=()
+for index in "${!EFFECTIVE_ENV_NAMES[@]}"; do
+  if [[ "${EFFECTIVE_ENV_ACTIONS[$index]}" == "set" ]]; then
+    USER_ENV_ARGS+=(--setenv "${EFFECTIVE_ENV_NAMES[$index]}" "${EFFECTIVE_ENV_VALUES[$index]}")
+  else
+    USER_ENV_ARGS+=(--unsetenv "${EFFECTIVE_ENV_NAMES[$index]}")
+  fi
+done
+
 PATH_VALUE="$AGENT_BIN:$PATH"
 if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
   PATH_VALUE="$AGENT_TOOLS_DIR/bin:$PATH_VALUE"
@@ -2647,6 +2747,7 @@ BWRAP_CMD=(
   "${FILE_BIND_ARGS[@]}"
   "${HIDE_RO_ARGS[@]}"
 
+  "${USER_ENV_ARGS[@]}"
   --setenv HOME "$REAL_HOME"
   "${BWRAP_ENV_ARGS[@]}"
   --setenv PATH "$PATH_VALUE"

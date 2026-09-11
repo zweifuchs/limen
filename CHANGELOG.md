@@ -20,10 +20,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
-- `path`/`ro-path` and `rw-path` directives and CLI options for binding
-  executable directories and adding them to `PATH`, with deterministic
-  precedence, canonical duplicate removal, dry-run provenance, and dangerous
-  project-policy approval.
+- A `path` directive and CLI option for adding executable lookup directories
+  independently of `ro`/`rw` filesystem access, with deterministic precedence,
+  duplicate removal, dry-run provenance, and dangerous project-policy approval.
+- `env` and `unset-env` directives and CLI options for literal, per-variable
+  sandbox environment changes with precedence and redacted dry-run reporting.
 - Explicit directory symlinks grant the same access at the configured path
   and canonical target, with startup summaries and validation of conflicting
   directory, hide, and file permissions.
