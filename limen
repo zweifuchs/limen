@@ -47,6 +47,14 @@ Options:
       Project directory to use as sandbox working directory.
       Default: \$PROJECT or current directory.
 
+  -f, --find-config
+      Search the project directory and its parents for the nearest .limen
+      file or directory. Fail if none is found. Keep the working directory
+      and its configured access unchanged, exposing the setup root read-only.
+      Relative paths in that config and its project presets use the setup
+      root; explicit binds such as "rw ." override its automatic read-only
+      mount. --no-project-config disables discovery and the automatic mount.
+
   --profile MODE
       Apply a preset trust profile.
 
@@ -344,6 +352,9 @@ Examples:
   $PROGRAM --yes-project-config -- codex
       Load non-dangerous project-local .limen binds non-interactively.
 
+  $PROGRAM -f -p codex
+      Find the nearest .limen setup while staying in the current directory.
+
   $PROGRAM -n -- codex
       Print the sandbox plan that would be executed.
 
@@ -403,6 +414,7 @@ strip_config_line() {
 }
 
 expand_config_path() {
+  local base="${2:-$PROJECT}"
   case "$1" in
     \~)
       printf '%s\n' "$REAL_HOME"
@@ -414,7 +426,7 @@ expand_config_path() {
       printf '%s\n' "$1"
       ;;
     *)
-      printf '%s\n' "$PROJECT/$1"
+      printf '%s\n' "$base/$1"
       ;;
   esac
 }
@@ -658,6 +670,7 @@ print_mount_plan() {
   PLAN_SOURCES=() PLAN_DESTS=() PLAN_MODES=() PLAN_ORIGINS=()
   collect_plan_mounts "${SETTING_ORIGINS[host-root]:-default host root}" root "${HOST_ROOT_BIND_ARGS[@]}"
   collect_plan_mounts "${SETTING_ORIGINS[home]:-$profile_origin}" home "${HOME_MOUNT_ARGS[@]}"
+  collect_plan_mounts "automatic read-only setup root (--find-config)" setup "${SETUP_ROOT_BIND_ARGS[@]}"
   collect_plan_mounts "explicit project ancestor bind" ancestors "${PROJECT_ANCESTOR_BIND_ARGS[@]}"
   collect_plan_mounts "${SETTING_ORIGINS[cwd]:-$profile_origin}; project: ${SETTING_ORIGINS[project]:-CWD or PROJECT environment}" project "${PROJECT_BIND_ARGS[@]}"
   collect_plan_mounts "automatic agent state; ${SETTING_ORIGINS[agent]:-command/default agent}" state "${LIMEN_STATE_BIND_ARGS[@]}"
@@ -727,6 +740,10 @@ print_dry_run() {
     "${SETTING_ORIGINS[home]:-${SETTING_ORIGINS[profile]:-default profile}}" \
     "${SETTING_ORIGINS[net]:-default}" "${SETTING_ORIGINS[host-root]:-default}"
   printf '  working directory: %s\n' "$CWD_MOUNT_PATH"
+  if [[ "$FIND_CONFIG" == "1" && -n "$PROJECT_CONFIG_ROOT" ]]; then
+    printf '  discovered setup: %s/.limen\n' "${PROJECT_CONFIG_ROOT%/}"
+    printf '  setup root: %s\n' "$PROJECT_CONFIG_ROOT"
+  fi
   if [[ "$HOME_MODE" == "hidden" ]]; then
     printf '  home: hidden behind tmpfs at %s\n' "$REAL_HOME"
   else
@@ -797,6 +814,7 @@ print_dry_run() {
   print_bind_entries "Read-only host paths" ro \
     "${HOST_ROOT_BIND_ARGS[@]}" \
     "${HOME_MOUNT_ARGS[@]}" \
+    "${SETUP_ROOT_BIND_ARGS[@]}" \
     "${PROJECT_BIND_ARGS[@]}" \
     "${SSH_BIND_ARGS[@]}" \
     "${AGENT_TOOLS_BIND_ARGS[@]}" \
@@ -1137,6 +1155,7 @@ parse_limen_file() {
   local allow_command="$3"
   local -n out_args="$4"
   local -n out_cmd="$5"
+  local path_base="${6:-$PROJECT}"
   local file_mode
   local mode
   local rest
@@ -1178,7 +1197,7 @@ parse_limen_file() {
     case "$mode" in
       ro|rw|hide|ssh-dir|agent-tools-dir)
         [[ -n "$value" ]] || die "$kind entry requires a path at $file:$line_no: $line"
-        expanded="$(realpath_ms "$(expand_config_path "$value")")"
+        expanded="$(realpath_ms "$(expand_config_path "$value" "$path_base")")"
         resolved="$(realpath_m "$expanded")"
         if [[ "$mode" == "ssh-dir" ]]; then
           [[ "$resolved" != "/" ]] || die "$kind ssh-dir cannot be / at $file:$line_no"
@@ -1211,7 +1230,7 @@ parse_limen_file() {
         ;;
       path)
         [[ -n "$value" ]] || die "$kind path entry requires a directory at $file:$line_no: $line"
-        expanded="$(realpath_ms "$(expand_config_path "$value")")"
+        expanded="$(realpath_ms "$(expand_config_path "$value" "$path_base")")"
         out_args+=(--path "$expanded")
         ;;
       env)
@@ -1224,7 +1243,7 @@ parse_limen_file() {
         ;;
       ro-file|rw-file)
         [[ -n "$value" ]] || die "$kind entry requires a file at $file:$line_no: $line"
-        expanded="$(realpath_ms "$(expand_config_path "$value")")"
+        expanded="$(realpath_ms "$(expand_config_path "$value" "$path_base")")"
         [[ ! -L "$expanded" ]] || die "$kind file bind source must not be a symlink: $expanded (from $file:$line_no)"
         resolved="$(realpath_m "$expanded")"
         [[ -f "$resolved" ]] || die "$kind file bind source is not an available regular file: $resolved (from $file:$line_no)"
@@ -1343,7 +1362,7 @@ check_project_config_binds() {
 
     dangerous=0
     if [[ "$mode" == "--ssh-dir" ]]; then
-      if ! path_is_or_under "$path" "$DEFAULT_SSH_DIR" && ! path_is_or_under "$path" "$PROJECT/.limen/ssh"; then
+      if ! path_is_or_under "$path" "$DEFAULT_SSH_DIR" && ! path_is_or_under "$path" "${PROJECT_CONFIG_ROOT%/}/.limen/ssh"; then
         dangerous=1
         has_dangerous=1
       fi
@@ -1410,12 +1429,14 @@ load_preset() {
   local project_file=""
   local user_file="$PRESET_DIR/$name"
   local file=""
+  local path_base="$PROJECT"
 
   if [[ -n "$PROJECT_PRESET_DIR" ]]; then
     project_file="$PROJECT_PRESET_DIR/$name"
     if [[ -f "$project_file" ]]; then
       file="$project_file"
       PRESET_SOURCE="project"
+      path_base="$PROJECT_CONFIG_ROOT"
     fi
   fi
 
@@ -1429,7 +1450,7 @@ load_preset() {
   PRESET_ARGS=()
   PRESET_CMD=()
   PRESET_FILE="$file"
-  parse_limen_file "$file" "preset" 1 PRESET_ARGS PRESET_CMD
+  parse_limen_file "$file" "preset" 1 PRESET_ARGS PRESET_CMD "$path_base"
 }
 
 pre_scan_args() {
@@ -1449,6 +1470,10 @@ pre_scan_args() {
         ((i += 1))
         [[ "$i" -lt "${#original_args[@]}" ]] || die "$arg requires a directory"
         PROJECT="${original_args[$i]}"
+        ((i += 1))
+        ;;
+      -f|--find-config)
+        FIND_CONFIG=1
         ((i += 1))
         ;;
       -h|--help)
@@ -1486,8 +1511,22 @@ pre_scan_args() {
         PROJECT_CONFIG_MODE="dangerous"
         ((i += 1))
         ;;
-      *)
+      --profile|--agent|--cwd|--cwd-alias|--persist|--home|--host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--env|--unset-env)
+        # Option values and command arguments must not enable discovery.
+        ((i += 2))
+        ;;
+      -b|--bind|--rw|-r|--ro-bind|--ro|--path|--hide|--rw-file|--ro-file)
         ((i += 1))
+        while [[ "$i" -lt "${#original_args[@]}" ]]; do
+          is_wrapper_option "${original_args[$i]}" && break
+          ((i += 1))
+        done
+        ;;
+      -*)
+        ((i += 1))
+        ;;
+      *)
+        break
         ;;
     esac
   done
@@ -1527,17 +1566,28 @@ split_user_args() {
 }
 
 discover_project_config() {
-  local entry="$PROJECT/.limen"
+  local root="$PROJECT"
+  local entry
 
   PROJECT_CONFIG_FILE=""
   PROJECT_PRESET_DIR=""
+  PROJECT_CONFIG_ROOT=""
 
   [[ "$PROJECT_CONFIG_MODE" != "off" ]] || return 0
-  [[ -e "$entry" ]] || return 0
+
+  while :; do
+    entry="${root%/}/.limen"
+    [[ ! -e "$entry" ]] || break
+    [[ "$FIND_CONFIG" == "1" ]] || return 0
+    [[ ! -L "$entry" ]] || break
+    [[ "$root" != "/" ]] || die "no .limen setup found in $PROJECT or its parents"
+    root="${root%/*}"
+    root="${root:-/}"
+  done
 
   if [[ -f "$entry" && ! -L "$entry" ]]; then
     PROJECT_CONFIG_FILE="$entry"
-    PROJECT_CONFIG_DIR="$PROJECT"
+    PROJECT_CONFIG_DIR="$root"
   elif [[ -d "$entry" ]]; then
     PROJECT_PRESET_DIR="$entry/presets"
     PROJECT_CONFIG_DIR="$entry"
@@ -1546,6 +1596,10 @@ discover_project_config() {
     fi
   else
     die ".limen must be a regular file or directory: $entry"
+  fi
+  PROJECT_CONFIG_ROOT="$root"
+  if [[ "$FIND_CONFIG" == "1" ]]; then
+    printf '%s: using setup %s (working directory: %s)\n' "$PROGRAM" "$entry" "$PROJECT" >&2
   fi
 }
 
@@ -1565,7 +1619,7 @@ expand_config_inputs() {
   fi
 
   if [[ -n "$PROJECT_CONFIG_FILE" ]]; then
-    parse_limen_file "$PROJECT_CONFIG_FILE" "project config" 0 PROJECT_CONFIG_ARGS EMPTY_CMD
+    parse_limen_file "$PROJECT_CONFIG_FILE" "project config" 0 PROJECT_CONFIG_ARGS EMPTY_CMD "$PROJECT_CONFIG_ROOT"
     check_project_config_binds "${PROJECT_CONFIG_ARGS[@]}"
   fi
 
@@ -1594,7 +1648,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--env|--unset-env|--hide|--rw-file|--ro-file|-C|--project|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--env|--unset-env|--hide|--rw-file|--ro-file|-C|--project|-f|--find-config|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1676,6 +1730,8 @@ SSH_DIR=""
 SSH_DIR_SOURCE="shared"
 DEFAULT_SSH_DIR=""
 PROJECT_CONFIG_MODE="prompt"
+FIND_CONFIG=0
+PROJECT_CONFIG_ROOT=""
 PROJECT_CONFIG_DIR=""
 PROJECT_CONFIG_RO_BINDS=()
 PROJECT_CONFIG_RW_BINDS=()
@@ -1757,6 +1813,11 @@ while [[ $# -gt 0 ]]; do
       shift
       [[ $# -gt 0 ]] || die "--project requires a directory"
       PROJECT="$1"
+      shift
+      ;;
+
+    -f|--find-config)
+      # Discovery already ran before config and preset expansion.
       shift
       ;;
 
@@ -2253,6 +2314,13 @@ case "$HOME_MODE" in
 esac
 
 BIND_ARGS=()
+SETUP_ROOT_BIND_ARGS=()
+if [[ "$FIND_CONFIG" == "1" && -n "$PROJECT_CONFIG_ROOT" && "$PROJECT_CONFIG_ROOT" != "$PROJECT" ]]; then
+  if [[ "$HOST_ROOT_MODE" == "read" ]]; then
+    SETUP_ROOT_BIND_ARGS+=(--dir "$PROJECT_CONFIG_ROOT")
+  fi
+  SETUP_ROOT_BIND_ARGS+=(--ro-bind "$PROJECT_CONFIG_ROOT" "$PROJECT_CONFIG_ROOT")
+fi
 DIRECTORY_INPUTS=() DIRECTORY_TARGETS=() DIRECTORY_MODES=()
 LINK_INPUTS=() LINK_TARGETS=() LINK_MODES=() LINK_ORIGINS=()
 HIDE_ARGS=()
@@ -2263,6 +2331,10 @@ FILE_BIND_ARGS=()
 sandbox_keeps_host_path() {
   local path="$1"
   local parent input
+
+  if [[ "${#SETUP_ROOT_BIND_ARGS[@]}" -gt 0 ]] && path_is_or_under "$path" "$PROJECT_CONFIG_ROOT"; then
+    return 0
+  fi
 
   # Explicit parent binds expose their host symlinks even with HOME hidden.
   # Inspect all requested binds, including parents listed after their children.
@@ -2737,6 +2809,7 @@ BWRAP_CMD=(
   "${HOST_ROOT_BIND_ARGS[@]}"
 
   "${HOME_MOUNT_ARGS[@]}"
+  "${SETUP_ROOT_BIND_ARGS[@]}"
   "${PROJECT_ANCESTOR_BIND_ARGS[@]}"
   "${PROJECT_BIND_ARGS[@]}"
   "${LIMEN_STATE_BIND_ARGS[@]}"

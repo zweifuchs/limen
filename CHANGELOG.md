@@ -20,6 +20,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
+- `-f` / `--find-config` searches parent directories for the nearest `.limen`
+  setup while preserving the working directory and its access. The setup root
+  is exposed read-only unless explicit binds override it, and project config
+  and preset paths resolve relative to that root.
 - A `path` directive and CLI option for adding executable lookup directories
   independently of `ro`/`rw` filesystem access, with deterministic precedence,
   duplicate removal, dry-run provenance, and dangerous project-policy approval.

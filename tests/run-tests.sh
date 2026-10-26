@@ -111,6 +111,7 @@ assert_contains "$help" "--hide DIR..." "help includes hidden directories"
 assert_contains "$help" "--path DIR..." "help includes PATH additions"
 assert_contains "$help" "--env NAME=VALUE" "help includes environment settings"
 assert_contains "$help" "--unset-env NAME" "help includes environment removal"
+assert_contains "$help" "-f, --find-config" "help includes config discovery"
 
 version="$(run_limen --version)"
 [[ "$version" == "limen 0.1.0" ]] || fail "version output"
@@ -391,6 +392,125 @@ if symlink_file_bind_cmd="$(run_dry --ro-file "$file_symlink" -- bash 2>&1)"; th
 fi
 assert_contains "$symlink_file_bind_cmd" "ro-file source must not be a symlink: $file_symlink" "symlink file bind rejected"
 
+find_root="$home/discovery project"
+find_cwd="$find_root/src/components"
+mkdir -p "$find_root/.limen/presets" "$find_root/.limen/ssh" "$find_cwd" \
+  "$find_root/shared" "$find_root/secrets" "$find_root/bin" "$find_root/hidden" \
+  "$find_root/cli-relative" "$find_cwd/global-relative" "$find_cwd/user-relative"
+printf 'net off\n' > "$find_root/.limen/config"
+
+find_default="$(run_limen -n -C "$find_cwd" -- bash)"
+assert_contains "$find_default" "network: enabled" "parent config ignored without discovery"
+assert_not_contains "$find_default" "automatic read-only setup root" "no implicit parent mount"
+
+find_output="$(cd "$find_cwd" && run_limen -f -n -- bash 2>&1)"
+assert_contains "$find_output" "using setup $find_root/.limen" "discovery reports selected setup"
+assert_contains "$find_output" "working directory: $find_cwd" "discovery preserves cwd"
+assert_contains "$find_output" "network: disabled" "discovery loads parent config"
+assert_contains "$find_output" "ro $find_root -> $find_root [automatic read-only setup root (--find-config)]" "discovered parent is read-only"
+assert_contains "$find_output" "rw $find_cwd -> $find_cwd" "discovery keeps cwd writable"
+assert_contains "$find_output" "$xdg_data/limen/ssh -> $home/.ssh" "discovery does not implicitly select project SSH"
+
+find_env="$(PROJECT="$find_cwd" run_limen --find-config -n -- bash 2>&1)"
+assert_contains "$find_env" "setup root: $find_root" "discovery starts at PROJECT environment"
+find_here="$(run_limen -n -f -C "$find_root" -- bash 2>&1)"
+assert_contains "$find_here" "rw $find_root -> $find_root" "setup in cwd keeps existing access"
+assert_not_contains "$find_here" "automatic read-only setup root" "setup in cwd needs no extra mount"
+
+for find_args in "-f --no-project-config" "--no-project-config --find-config"; do
+  read -r -a find_flags <<< "$find_args"
+  find_disabled="$(run_limen -n -C "$find_cwd" "${find_flags[@]}" -- bash 2>&1)"
+  assert_contains "$find_disabled" "network: enabled" "no-project-config disables discovery ($find_args)"
+  assert_not_contains "$find_disabled" "automatic read-only setup root" "disabled discovery adds no mount ($find_args)"
+done
+for find_command in -- ""; do
+  find_command_args=()
+  [[ -z "$find_command" ]] || find_command_args=(--)
+  find_command_output="$(run_limen -n -C "$find_cwd" "${find_command_args[@]}" bash -f 2>&1)"
+  assert_contains "$find_command_output" "network: enabled" "command -f does not enable discovery ($find_command)"
+done
+find_after_bind="$(run_limen -n -C "$find_cwd" --ro "$find_root/shared" -f -- bash 2>&1)"
+assert_contains "$find_after_bind" "setup root: $find_root" "find-config terminates variadic bind arguments"
+
+find_missing="$tmp/no-setup"
+mkdir -p "$find_missing"
+if find_missing_output="$(run_limen -n -f -C "$find_missing" -- bash 2>&1)"; then
+  fail "discovery without a setup rejected"
+fi
+assert_contains "$find_missing_output" "no .limen setup found in $find_missing or its parents" "missing setup error"
+assert_contains "$(run_limen -f -C "$find_missing" --help)" "Usage:" "help does not require a setup"
+
+printf 'profile locked\n' > "$find_root/src/.limen"
+find_nearest="$(run_limen -n --find-config -C "$find_cwd" -- bash 2>&1)"
+assert_contains "$find_nearest" "setup root: $find_root/src" "nearest flat setup wins"
+assert_contains "$find_nearest" "network: enabled" "ancestor configs are not merged"
+assert_contains "$find_nearest" "ro $find_cwd -> $find_cwd" "discovery respects locked profile"
+rm "$find_root/src/.limen"
+mkdir -p "$find_root/src/.limen/presets"
+printf 'net off\n---\nsh\n' > "$find_root/src/.limen/presets/find-nearest"
+printf '%s\n' '---' 'bash' > "$find_root/.limen/presets/find-parent-only"
+find_presets_only="$(run_limen -n -f -C "$find_cwd" -p find-nearest 2>&1)"
+assert_contains "$find_presets_only" "project $find_root/src/.limen/presets/find-nearest" "presets-only setup selected"
+if find_no_fallback="$(run_limen -n -f -C "$find_cwd" -p find-parent-only 2>&1)"; then
+  fail "missing preset does not search further ancestors"
+fi
+assert_contains "$find_no_fallback" "preset not found:" "missing nearest preset fails"
+rm -r "$find_root/src/.limen"
+ln -s "$find_root/.limen/config" "$find_root/src/.limen"
+if find_invalid="$(run_limen -n -f -C "$find_cwd" -- bash 2>&1)"; then
+  fail "invalid nearest setup rejected"
+fi
+assert_contains "$find_invalid" ".limen must be a regular file or directory:" "invalid nearest setup does not fall back"
+rm "$find_root/src/.limen"
+
+printf 'context\n' > "$find_root/context.txt"
+printf 'result\n' > "$find_root/result.txt"
+cat > "$find_root/.limen/config" <<'CONFIG'
+rw .
+ro ./secrets
+hide ./hidden
+ro-file ./context.txt
+rw-file ./result.txt
+ssh-dir .limen/ssh
+CONFIG
+if find_unapproved="$(run_limen_no_tty -n -f -C "$find_cwd" -- bash 2>&1)"; then
+  fail "discovered config still requires approval"
+fi
+assert_contains "$find_unapproved" ".limen binds were not accepted" "discovery does not approve config"
+find_rw="$(run_limen --yes-project-config -n -f -C "$find_cwd" --cwd read -- bash 2>&1)"
+find_auto="ro $find_root -> $find_root [automatic read-only setup root (--find-config)]"
+find_explicit="rw $find_root -> $find_root [project config $find_root/.limen/config]"
+[[ "$find_rw" == *"$find_auto"*"$find_explicit"*"ro $find_cwd -> $find_cwd"* ]] || fail "explicit parent rw overrides automatic ro before cwd restriction"
+ok "explicit parent rw overrides automatic ro before cwd restriction"
+assert_contains "$find_rw" "ro $find_root/secrets -> $find_root/secrets" "relative child restriction uses setup root"
+assert_contains "$find_rw" "$find_root/context.txt -> $find_root/context.txt" "relative read-only file uses setup root"
+assert_contains "$find_rw" "$find_root/result.txt -> $find_root/result.txt" "relative writable file uses setup root"
+assert_contains "$find_rw" "tmpfs (virtual) -> $find_root/hidden" "relative hidden directory uses setup root"
+assert_contains "$find_rw" "$find_root/.limen/ssh -> $home/.ssh" "discovered SSH resolves from setup root with normal approval"
+
+printf 'ro ./shared\n---\nbash\n' > "$find_root/.limen/presets/find-parent"
+printf 'ro ./user-relative\n---\nsh\n' > "$xdg_config/limen/presets/find-parent"
+find_preset="$(run_limen --yes-project-config -n -f -C "$find_cwd" -p find-parent 2>&1)"
+assert_contains "$find_preset" "ro $find_root/shared -> $find_root/shared [project preset" "discovered preset paths use setup root"
+assert_not_contains "$find_preset" "user-relative" "discovered project preset wins over user preset"
+
+printf 'ro ./global-relative\n' > "$xdg_config/limen/config"
+printf 'ro ./user-relative\n---\nbash\n' > "$xdg_config/limen/presets/find-user"
+find_path_bases="$(cd "$find_root" && run_limen --yes-project-config -n --find-config \
+  -C src/components -p find-user --ro ./cli-relative -- bash 2>&1)"
+assert_contains "$find_path_bases" "ro $find_cwd/global-relative -> $find_cwd/global-relative" "global config paths keep project base"
+assert_contains "$find_path_bases" "ro $find_cwd/user-relative -> $find_cwd/user-relative" "user preset paths keep project base"
+assert_contains "$find_path_bases" "ro $find_root/cli-relative -> $find_root/cli-relative [CLI]" "CLI paths keep invocation directory base"
+rm "$xdg_config/limen/config"
+
+printf 'path ./bin\n' > "$find_root/.limen/presets/find-dangerous"
+if find_dangerous="$(run_limen_no_tty --yes-project-config -n -f -C "$find_cwd" -p find-dangerous -- bash 2>&1)"; then
+  fail "discovered dangerous preset requires approval"
+fi
+assert_contains "$find_dangerous" "dangerous .limen settings were not accepted" "dangerous discovered preset still checked"
+find_path="$(run_limen --allow-dangerous-project-config -n -f -C "$find_cwd" -p find-dangerous -- bash 2>&1)"
+assert_contains "$find_path" "$find_root/bin [project preset" "discovered preset PATH uses setup root"
+
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1; then
   runtime_path_root="$(mktemp -d "$ROOT/.limen-runtime-path.XXXXXX")"
   runtime_path_low="$runtime_path_root/low"
@@ -415,6 +535,54 @@ if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>
   ok "environment set and unset runtime behavior"
 
   runtime_hidden_root="$(mktemp -d "$ROOT/.limen-runtime-hidden.XXXXXX")"
+  runtime_find_root="$runtime_hidden_root/discovery"
+  runtime_find_cwd="$runtime_find_root/src/component"
+  mkdir -p "$runtime_find_cwd" "$runtime_find_root/.limen" "$runtime_find_root/sibling"
+  printf 'context\n' > "$runtime_find_root/context"
+  : > "$runtime_find_root/.limen/config"
+  for find_host_mode in read system none; do
+    find_runtime_args=()
+    if [[ "$find_host_mode" == none ]]; then
+      find_runtime_args=(--ro /usr /bin /lib)
+      [[ ! -d /lib64 ]] || find_runtime_args+=(/lib64)
+    fi
+    run_limen -f -C "$runtime_find_cwd" --host-root "$find_host_mode" "${find_runtime_args[@]}" -- /bin/sh -ec '
+      test "$PWD" = "$1"
+      test "$(cat "$2/context")" = context
+      touch ./allowed
+      ! touch "$2/sibling/denied" 2>/dev/null
+    ' sh "$runtime_find_cwd" "$runtime_find_root"
+    ok "discovery preserves cwd and enforces read-only parent (host root $find_host_mode)"
+  done
+  printf 'rw .\nro ./sibling\n' > "$runtime_find_root/.limen/config"
+  run_limen --yes-project-config -f -C "$runtime_find_cwd" -- /bin/sh -ec '
+    test "$PWD" = "$1"
+    touch "$2/allowed"
+    touch ./allowed
+    ! touch "$2/sibling/denied" 2>/dev/null
+  ' sh "$runtime_find_cwd" "$runtime_find_root"
+  ok "discovered config rw overrides automatic ro and preserves child restriction"
+  run_limen --yes-project-config -f -C "$runtime_find_cwd" --cwd read -- /bin/sh -ec '
+    touch "$1/parent-allowed"
+    ! touch ./denied 2>/dev/null
+  ' sh "$runtime_find_root"
+  ok "discovered writable root preserves explicit read-only cwd"
+
+  runtime_find_target="$runtime_hidden_root/discovery-target"
+  mkdir -p "$runtime_find_target"
+  ln -s ../discovery-target "$runtime_find_root/shared-link"
+  printf 'rw ./shared-link\n' > "$runtime_find_root/.limen/config"
+  HOME="$runtime_hidden_root" XDG_CONFIG_HOME="$xdg_config" \
+    XDG_STATE_HOME="$xdg_state" XDG_DATA_HOME="$xdg_data" \
+    "$LIMEN" --yes-project-config -f -C "$runtime_find_cwd" --host-root system -- /bin/sh -ec '
+      test "$PWD" = "$1"
+      test "$(cat "$2/context")" = context
+      touch "$2/shared-link/allowed"
+      test -f "$3/allowed"
+      ! touch "$2/denied" 2>/dev/null
+    ' sh "$runtime_find_cwd" "$runtime_find_root" "$runtime_find_target"
+  ok "discovered parent exposes context and symlinks under hidden HOME"
+
   runtime_project="$runtime_hidden_root/project"
   mkdir -p "$runtime_project/restricted" "$runtime_hidden_root/sibling"
   run_limen --no-project-config -C "$runtime_project" --ro "$runtime_hidden_root" \

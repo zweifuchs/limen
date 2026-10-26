@@ -502,7 +502,10 @@ rw ./generated  # writable build output
 ```
 
 Relative paths are resolved from the project directory. Paths starting with
-`~/` are resolved from the real home directory.
+`~/` are resolved from the real home directory. With `--find-config`, relative
+paths in the discovered project config and project presets instead resolve
+from the directory containing `.limen`. Global config, user presets, and CLI
+paths retain their usual behavior.
 
 Config and preset paths must be regular files rather than symlinks, and they
 must not be group- or world-writable.
@@ -611,6 +614,42 @@ or an expanded directory:
   presets/
     codex
 ```
+
+By default, Limen looks only in the selected project directory (`-C DIR`,
+`$PROJECT`, or the current directory). To find a setup from a subdirectory:
+
+```sh
+cd /repo/src/components
+limen -f -p codex
+# Long form: limen --find-config -p codex
+```
+
+`-f` / `--find-config` searches that directory and then its parents toward `/`.
+The nearest `.limen` file or directory wins, including a directory containing
+only presets. Ancestor setups are not merged. If no setup is found, Limen
+reports an error. `--no-project-config` disables discovery, project config and
+presets, and the automatic setup-root mount.
+
+The command still starts in `/repo/src/components`, with its access controlled
+by the profile and `--cwd`. If the setup is `/repo/.limen`, `/repo` is
+automatically mounted read-only so the command can read surrounding project
+context. Relative paths in that config and its project presets resolve from
+`/repo`; for example, `ssh-dir .limen/ssh` selects `/repo/.limen/ssh`.
+SSH selection and config approval rules remain unchanged.
+
+Explicit binds override the automatic read-only mount. To make the whole
+setup root writable, put this in `/repo/.limen/config`:
+
+```text
+rw .
+```
+
+More specific restrictions such as `ro ./secrets` still apply, and `--cwd read`
+keeps the working subdirectory read-only even with a writable setup root.
+When the setup is in the working directory itself, its existing access is
+unchanged. Limen reports the selected setup at startup and includes the
+automatic mount and its permission source in dry-run output. With `--workspace`
+or `--cwd-alias`, a discovered parent remains available at its host path.
 
 Create the expanded layout with:
 
