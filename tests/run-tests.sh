@@ -6,6 +6,7 @@ LIMEN="$ROOT/limen"
 
 tmp="$(mktemp -d)"
 runtime_file=""
+device_test_root=""
 runtime_bind_root=""
 runtime_bind_pid=""
 runtime_hidden_root=""
@@ -15,6 +16,7 @@ cleanup() {
     kill "$runtime_bind_pid" 2>/dev/null || true
     wait "$runtime_bind_pid" 2>/dev/null || true
   fi
+  [[ -z "$device_test_root" ]] || rm -rf "$device_test_root"
   rm -rf "$tmp"
   if [[ -n "$runtime_file" ]]; then
     rm -f "$runtime_file" "$runtime_file.tmp"
@@ -105,6 +107,7 @@ assert_contains "$help" "Sandbox agent work with bubblewrap." "help renders"
 assert_contains "$help" "/home/user" "help uses generic home example"
 assert_contains "$help" "init [--ssh]" "help includes init"
 assert_contains "$help" "--version" "help includes version"
+assert_contains "$help" "--dev-bind PATH" "help includes device binds"
 assert_contains "$help" "--ro-file FILE..." "help includes read-only files"
 assert_contains "$help" "--rw-file FILE..." "help includes writable files"
 assert_contains "$help" "--hide DIR..." "help includes hidden directories"
@@ -217,6 +220,65 @@ assert_contains "$bind_cmd" "$ro_dir -> $ro_dir" "read-only bind"
 bind_alias_cmd="$(run_dry --rw "$rw_dir" --ro "$ro_dir" -- bash)"
 assert_contains "$bind_alias_cmd" "$rw_dir -> $rw_dir" "writable bind alias"
 assert_contains "$bind_alias_cmd" "$ro_dir -> $ro_dir" "read-only bind alias"
+
+# Existing ubiquitous devices exercise the feature without MIDI hardware.
+device_cmd="$(run_dry --ro "$ro_dir" --dev-bind /dev/null --dev-bind /dev/zero -- bash)"
+assert_contains "$device_cmd" 'Device access (read-write, subject to host permissions; DANGEROUS):' 'device access summary'
+assert_contains "$device_cmd" 'dev-bind (rw device access) /dev/null -> /dev/null [CLI; DANGEROUS]' 'device CLI provenance'
+[[ "$device_cmd" == *'dev (virtual) -> /dev'*'dev-bind (rw device access) /dev/null'* ]] || fail 'device dry-run mount order'
+ok 'device dry-run mount order'
+for bad_device in /dev /dev/ /dev/shm "$LIMEN" "$tmp/missing-device" \
+  /dev/limen-nonexistent-device /dev/null/ /dev/./null /dev/../dev/null \
+  /dev//null /dev/null/../zero /dev/stdin /dev/fd/0 \
+  dev/null '' '--net' $'/dev/null\n'; do
+  if device_error="$(run_dry --dev-bind "$bad_device" -- bash 2>&1)"; then
+    fail "invalid device accepted: $bad_device"
+  fi
+  assert_contains "$device_error" 'dev-bind' "invalid device rejected: $bad_device"
+done
+if run_dry --dev-bind >/dev/null 2>&1; then fail 'missing device argument accepted'; fi
+ok 'missing device argument rejected'
+[[ ! -e /dev/limen-nonexistent-device && ! -e "$tmp/missing-device" ]] || fail 'missing device created'
+ok 'missing devices never created'
+
+# Exercise files, FIFOs, dangling links and parent aliases *inside* /dev.
+if [[ -d /dev/shm && -w /dev/shm ]]; then
+  device_test_root="$(mktemp -d /dev/shm/limen-device-test.XXXXXX)"
+  touch "$device_test_root/regular"
+  mkfifo "$device_test_root/fifo"
+  ln -s /dev/null "$device_test_root/link"
+  ln -s /dev "$device_test_root/parent"
+  ln -s "$device_test_root/missing" "$device_test_root/dangling"
+  for bad_device in "$device_test_root" "$device_test_root/regular" \
+    "$device_test_root/fifo" "$device_test_root/link" "$device_test_root/parent/null" \
+    "$device_test_root/parent/../null" "$device_test_root/dangling"; do
+    if run_dry --dev-bind "$bad_device" -- bash >/dev/null 2>&1; then
+      fail "non-device or symlink accepted: $bad_device"
+    fi
+  done
+  ok 'device validation rejects files, FIFOs and all symlink components'
+else
+  ok 'device fixtures under /dev/shm skipped (unavailable or not writable)'
+fi
+
+# Inspect arguments passed to Bubblewrap, including default behavior.
+mkdir -p "$tmp/device-bwrap"
+cat > "$tmp/device-bwrap/bwrap" <<'BWRAP'
+#!/usr/bin/env bash
+printf '%s\n' "$@"
+BWRAP
+chmod +x "$tmp/device-bwrap/bwrap"
+device_args="$(PATH="$tmp/device-bwrap:$PATH" run_limen --no-project-config -C "$project" \
+  --dev-bind /dev/null --dev-bind /dev/zero -- true)"
+assert_contains "$device_args" $'--dev\n/dev\n--dev-bind\n/dev/null\n/dev/null\n--dev-bind\n/dev/zero\n/dev/zero\n--proc\n/proc' 'real Bubblewrap argv uses identical device paths after isolated dev'
+default_args="$(PATH="$tmp/device-bwrap:$PATH" run_limen --no-project-config -C "$project" -- true)"
+assert_not_contains "$default_args" '--dev-bind' 'no device access added by default'
+if PATH="$tmp/device-bwrap:$PATH" run_limen --no-project-config -C "$project" \
+  --dev-bind /dev/limen-nonexistent-device -- true >/dev/null 2>&1; then
+  fail 'normal launch accepted missing device'
+fi
+[[ ! -e /dev/limen-nonexistent-device ]] || fail 'normal launch created missing device'
+ok 'normal launch rejects missing device without creating it'
 
 missing_rw_dir="$tmp/missing-rw"
 missing_ro_dir="$tmp/missing-ro"
@@ -512,6 +574,9 @@ find_path="$(run_limen --allow-dangerous-project-config -n -f -C "$find_cwd" -p 
 assert_contains "$find_path" "$find_root/bin [project preset" "discovered preset PATH uses setup root"
 
 if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / -- true >/dev/null 2>&1; then
+  run_limen --no-project-config -C "$ROOT" --dev-bind /dev/zero -- \
+    /bin/sh -c 'test -c /dev/zero && test "$(head -c 4 /dev/zero | wc -c)" -eq 4'
+  ok 'device bind works in Bubblewrap at runtime'
   runtime_path_root="$(mktemp -d "$ROOT/.limen-runtime-path.XXXXXX")"
   runtime_path_low="$runtime_path_root/low"
   runtime_path_high="$runtime_path_root/high"
@@ -1048,7 +1113,7 @@ for policy_source in config preset; do
     'cwd write' 'host-root read' 'host-root system' 'net on' 'agent-tools write' \
     'agent-tools read' 'agent-tools-dir ~' 'agent another-agent' \
     "path $path_a" \
-    'env TEST_SETTING=secret' 'unset-env TEST_SETTING'; do
+    'env TEST_SETTING=secret' 'unset-env TEST_SETTING' 'dev-bind /dev/null'; do
     printf '%s\n' "$directive" > "$policy_file"
     for approval in prompt yes; do
       approval_args=()
@@ -1065,6 +1130,14 @@ for policy_source in config preset; do
     assert_contains "$policy_output" 'Access-expanding settings (DANGEROUS):' \
       "$policy_source $directive explicitly approved and reported"
   done
+  assert_contains "$policy_output" "dev-bind (rw device access) /dev/null -> /dev/null [project $policy_source $policy_file; DANGEROUS]" "$policy_source device provenance"
+  for bad_directive in 'dev-bind' 'dev-bind /dev' 'dev-bind /dev/stdin' 'dev-bind /dev/limen-nonexistent-device'; do
+    printf '%s\n' "$bad_directive" > "$policy_file"
+    if policy_output="$(run_limen_no_tty --allow-dangerous-project-config -n -C "$policy_project" "${policy_args[@]}" -- bash 2>&1)"; then
+      fail "$policy_source invalid device directive accepted"
+    fi
+    assert_contains "$policy_output" "$policy_file:1" "$policy_source invalid device has source line"
+  done
   printf '%s\n' 'profile locked' 'home hidden' 'cwd read' 'host-root none' \
     'net off' 'agent-tools none' 'persist .safe' > "$policy_file"
   policy_output="$(run_limen_no_tty --dry-run -C "$policy_project" "${policy_args[@]}" -- bash 2>&1)"
@@ -1077,5 +1150,11 @@ assert_contains "$cli_policy_output" 'home: write' 'explicit CLI home access nee
 printf '%s\n' 'home write' > "$xdg_config/limen/config"
 global_policy_output="$(run_limen_no_tty --no-project-config --dry-run -C "$policy_project" -- bash)"
 assert_contains "$global_policy_output" 'home: write' 'trusted global home access needs no project approval'
+
+printf 'dev-bind /dev/null\n' > "$xdg_config/limen/config"
+printf 'dev-bind /dev/zero\n---\ntrue\n' > "$xdg_config/limen/presets/devices"
+trusted_device_output="$(run_limen_no_tty --no-project-config -n -C "$project" -p devices)"
+assert_contains "$trusted_device_output" "[global config $xdg_config/limen/config; DANGEROUS]" 'trusted global device requires no prompt'
+assert_contains "$trusted_device_output" "[user preset $xdg_config/limen/presets/devices; DANGEROUS]" 'trusted user preset device requires no prompt'
 
 printf 'all tests passed\n'

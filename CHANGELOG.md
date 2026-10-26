@@ -20,6 +20,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
+- `--dev-bind PATH` and `dev-bind PATH` expose individual existing devices
+  under `/dev` after its isolated mount, with strict path validation,
+  dangerous project-policy approval, and dry-run access/provenance reporting.
 - `-f` / `--find-config` searches parent directories for the nearest `.limen`
   setup while preserving the working directory and its access. The setup root
   is exposed read-only unless explicit binds override it, and project config

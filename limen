@@ -141,6 +141,13 @@ Options:
       Bind one or more existing regular files read-only at the same paths.
       May be repeated.
 
+  --dev-bind PATH
+      Expose one existing character or block device at the same path under
+      /dev, after the isolated /dev mount. May be repeated. Grants read-write
+      device access subject to host permissions; never creates missing devices.
+      Requires a canonical absolute path with no symlink components.
+      Project config/presets require dangerous-config approval.
+
   --persist HOME_RELATIVE_PATH
       Persist one home-relative directory without exposing the rest of HOME.
       May be repeated.
@@ -376,6 +383,24 @@ realpath_ms() {
   realpath -sm "$1"
 }
 
+validate_device_path() {
+  local path="$1" origin="$2" component normalized
+  [[ "$path" == /dev/* && "$path" != *[[:cntrl:]]* ]] || \
+    die "dev-bind requires an absolute device path under /dev: $path ($origin)"
+  normalized="$(realpath -sm -- "$path")" || die "invalid dev-bind path: $path ($origin)"
+  [[ "$normalized" == "$path" ]] || \
+    die "dev-bind requires a canonical path without dot components or repeated/trailing slashes: $path ($origin)"
+  # Check every component before resolving: no aliases, including parent links.
+  component="$path"
+  while [[ "$component" != / ]]; do
+    [[ ! -L "$component" ]] || die "dev-bind path must not contain symlinks: $path ($origin)"
+    component="${component%/*}"
+    component="${component:-/}"
+  done
+  [[ -c "$path" || -b "$path" ]] || \
+    die "dev-bind source is not an existing character or block device: $path ($origin)"
+}
+
 sanitize_agent_name() {
   local name="$1"
   name="$(basename "$name")"
@@ -596,7 +621,7 @@ print_bind_entries() {
   while [[ "$i" -lt "${#args_ref[@]}" ]]; do
     op="${args_ref[$i]}"
     case "$op" in
-      --bind)
+      --bind|--dev-bind)
         if [[ "$wanted" == "rw" ]]; then
           if [[ "$printed" == "0" ]]; then
             printf '%s:\n' "$label"
@@ -641,11 +666,12 @@ collect_plan_mounts() {
     op="$1"
     shift
     case "$op" in
-      --bind|--ro-bind)
+      --bind|--ro-bind|--dev-bind)
         src="$1" dest="$2"
         shift 2
         mode=rw
         [[ "$op" != "--ro-bind" ]] || mode=ro
+        [[ "$op" != "--dev-bind" ]] || mode="dev-bind (rw device access)"
         ;;
       --tmpfs|--dev|--proc)
         src="" dest="$1" mode="$op"
@@ -679,7 +705,9 @@ print_mount_plan() {
   collect_plan_mounts "explicit bind" binds "${BIND_ARGS[@]}"
   collect_plan_mounts "hidden directory (remounted read-only after file exceptions)" hides "${HIDE_ARGS[@]}"
   collect_plan_mounts "explicit file bind" files "${FILE_BIND_ARGS[@]}"
-  collect_plan_mounts "automatic scratch/devices/proc" virtual --tmpfs /tmp --tmpfs /var/tmp --dev /dev --proc /proc
+  collect_plan_mounts "automatic scratch/devices/proc" virtual --tmpfs /tmp --tmpfs /var/tmp --dev /dev
+  collect_plan_mounts "explicit device access (DANGEROUS)" devices "${DEVICE_BIND_ARGS[@]}"
+  collect_plan_mounts "automatic proc" proc --proc /proc
 
   printf 'Mount order and permission sources:\n'
   printf '  Later mounts replace earlier access at their destination.\n'
@@ -823,6 +851,9 @@ print_dry_run() {
 
   print_bind_entries "Read-only host files" ro \
     "${FILE_BIND_ARGS[@]}"
+
+  print_bind_entries "Device access (read-write, subject to host permissions; DANGEROUS)" rw \
+    "${DEVICE_BIND_ARGS[@]}"
 
   printf 'Writable scratch:\n'
   printf '  /tmp\n'
@@ -1241,6 +1272,11 @@ parse_limen_file() {
         [[ -n "$value" ]] || die "$kind unset-env entry requires NAME at $file:$line_no: $line"
         out_args+=(--unset-env "$value")
         ;;
+      dev-bind)
+        [[ -n "$value" ]] || die "$kind dev-bind requires a path at $file:$line_no"
+        validate_device_path "$value" "$kind $file:$line_no"
+        out_args+=(--dev-bind "$value")
+        ;;
       ro-file|rw-file)
         [[ -n "$value" ]] || die "$kind entry requires a file at $file:$line_no: $line"
         expanded="$(realpath_ms "$(expand_config_path "$value" "$path_base")")"
@@ -1306,9 +1342,9 @@ check_project_config_binds() {
         path="${args_ref[$((i + 1))]}"
         ((i += 2))
         ;;
-      --path)
+      --path|--dev-bind)
         path="${args_ref[$((i + 1))]}"
-        policy_settings+=("path $path")
+        policy_settings+=("${mode#--} $path")
         has_dangerous=1
         ((i += 2))
         continue
@@ -1511,7 +1547,7 @@ pre_scan_args() {
         PROJECT_CONFIG_MODE="dangerous"
         ((i += 1))
         ;;
-      --profile|--agent|--cwd|--cwd-alias|--persist|--home|--host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--env|--unset-env)
+      --profile|--agent|--cwd|--cwd-alias|--persist|--home|--host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--env|--unset-env|--dev-bind)
         # Option values and command arguments must not enable discovery.
         ((i += 2))
         ;;
@@ -1648,7 +1684,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--env|--unset-env|--hide|--rw-file|--ro-file|-C|--project|-f|--find-config|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--env|--unset-env|--hide|--rw-file|--ro-file|--dev-bind|-C|--project|-f|--find-config|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1684,6 +1720,7 @@ EFFECTIVE_ENV_ORIGINS=()
 EXTRA_HIDDEN_DIRS=()
 EXTRA_RW_FILES=()
 EXTRA_RO_FILES=()
+EXTRA_DEVICES=()
 PENDING_BIND_DIRS=()
 declare -A BIND_DETAILS=()
 declare -A BIND_ORIGINS=()
@@ -1922,6 +1959,15 @@ while [[ $# -gt 0 ]]; do
       done
 
       [[ "$got_ro_bind" == "1" ]] || die "$ro_bind_option requires at least one path"
+      ;;
+
+    --dev-bind)
+      shift
+      [[ $# -gt 0 && "$1" != -* && -n "$1" ]] || die "--dev-bind requires a path"
+      validate_device_path "$1" "$CURRENT_ORIGIN"
+      EXTRA_DEVICES+=("$1")
+      BIND_ORIGINS["dev-bind|$((${#EXTRA_DEVICES[@]} - 1))"]="$CURRENT_ORIGIN"
+      shift
       ;;
 
     --path)
@@ -2327,6 +2373,7 @@ HIDE_ARGS=()
 HIDE_RO_ARGS=()
 HIDDEN_PATHS=()
 FILE_BIND_ARGS=()
+DEVICE_BIND_ARGS=()
 
 sandbox_keeps_host_path() {
   local path="$1"
@@ -2689,6 +2736,13 @@ for index in "${!PERSIST_PATHS[@]}"; do
   add_persist_bind "${PERSIST_PATHS[$index]}" "${BIND_ORIGINS[persist|$index]}"
 done
 
+for index in "${!EXTRA_DEVICES[@]}"; do
+  path="${EXTRA_DEVICES[$index]}"
+  validate_device_path "$path" "${BIND_ORIGINS[dev-bind|$index]}"
+  MOUNT_ORIGINS["devices|${#DEVICE_BIND_ARGS[@]}"]="${BIND_ORIGINS[dev-bind|$index]}; DANGEROUS"
+  DEVICE_BIND_ARGS+=(--dev-bind "$path" "$path")
+done
+
 validate_symlink_binds
 
 # Parent directory mounts must precede the project mount. Keep exact-path and
@@ -2833,6 +2887,7 @@ BWRAP_CMD=(
   --tmpfs /var/tmp
 
   --dev /dev
+  "${DEVICE_BIND_ARGS[@]}"
   --proc /proc
 
   --chdir "$CWD_MOUNT_PATH"
@@ -2850,4 +2905,8 @@ for path in "${PENDING_BIND_DIRS[@]}"; do
   mkdir -p -- "$path" || die "could not create bind directory: $path"
 done
 prepare_state
+# Recheck after interactive approval and setup, immediately before Bubblewrap.
+for index in "${!EXTRA_DEVICES[@]}"; do
+  validate_device_path "${EXTRA_DEVICES[$index]}" "${BIND_ORIGINS[dev-bind|$index]}"
+done
 exec "${BWRAP_CMD[@]}"

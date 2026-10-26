@@ -42,3 +42,26 @@ Reports about escapes from the intended resolved mount policy, unsafe path
 handling, unintended exposure of the real home or SSH material, or bypasses of
 project-config validation are in scope. Kernel and Bubblewrap vulnerabilities
 should also be reported to their respective upstream projects.
+
+## Explicit Device Access
+
+By default, Limen replaces `/dev` with Bubblewrap's isolated device filesystem.
+`--dev-bind PATH` and the `dev-bind PATH` directive explicitly expose an existing
+character or block device at the same path, after that replacement. They never
+expose a directory or create a missing device. Paths must be canonical absolute
+paths beneath `/dev`, with no symlink components or control characters.
+Validation runs during parsing, mount planning, and immediately before launch.
+As with other path-based binds, this is not an atomic guarantee against a host
+process concurrently replacing a source or its parents during startup.
+
+A device bind grants device operations and read-write access subject to host
+permissions. It is a dangerous expansion even for applications that only intend
+to read. Project config and project presets therefore require typing `allow` or
+`--allow-dangerous-project-config`; `--yes-project-config` does not approve it.
+Explicit CLI options, global config, and user presets remain trusted.
+
+For ALSA MIDI, prefer the individual `/dev/snd/seq` node; expose
+`/dev/snd/timer` only when required. The sequencer can expose multiple MIDI
+clients and ports, not just the intended controller. Do not grant audio-capture
+nodes, USB directories, HOME, or an entire runtime directory for this use case.
+An outer sandbox's missing devices cannot be restored by nested Limen runs.

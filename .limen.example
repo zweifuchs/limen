@@ -23,6 +23,10 @@
 # ro-file ~/notes/context.md
 # rw-file ./generated/result.json
 
+# Optional ALSA MIDI sequencer; requires dangerous-config approval.
+# Only existing device files are accepted, never directories or symlinks.
+# dev-bind /dev/snd/seq
+
 # Optional project-specific agent SSH directory.
 # For expanded project layout, use: ssh-dir .limen/ssh
 # ssh-dir ~/.local/share/limen/ssh/my-project

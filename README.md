@@ -284,6 +284,56 @@ supports direct updates to the host file. Programs that save by renaming a
 temporary file over the original may fail; give those programs a dedicated
 writable directory with `--rw` instead.
 
+Expose an individual device, for example the ALSA MIDI sequencer:
+
+```sh
+limen --dev-bind /dev/snd/seq -- aseqdump -l
+```
+
+`--dev-bind PATH` (or `dev-bind PATH` in config/presets) accepts one existing
+character or block device under `/dev`. Repeat it for additional devices.
+Paths must be canonical and absolute: symlinks in any component, `.`/`..`,
+repeated or trailing slashes, and control characters are rejected. Directories,
+regular files, FIFOs, sockets, and missing devices are rejected. Limen never
+creates missing devices. Device directives are additive and use Bubblewrap
+`--dev-bind PATH PATH` after the isolated `--dev /dev` mount. Dry-run shows
+read-write device access, its source, and its position in the mount order.
+
+Device access is dangerous: host permissions still apply, but this grants
+read-write access and device operations, even when the application only reads
+MIDI input. Project config and project presets require typing `allow` or
+`--allow-dangerous-project-config`; `--yes-project-config` alone is insufficient.
+Explicit CLI options, global config, and user presets follow the existing
+trusted-source rules.
+
+For a MIDI project, the minimal flat `.limen` file (or the addition
+to an existing `.limen/config`) is:
+
+```text
+dev-bind /dev/snd/seq
+```
+
+Start from a host terminal with the updated Limen executable:
+
+```sh
+limen -C /path/to/music --allow-dangerous-project-config -- aseqdump -l
+```
+
+Then select the padKONTROL port reported by `aseqdump -l` with `aseqdump -p PORT`.
+Add `dev-bind /dev/snd/timer` only if the application actually needs that device.
+This setup does not expose audio-capture nodes or USB directories. The ALSA
+sequencer is a shared interface, so it does not restrict access to one MIDI
+controller. A program opening a raw MIDI node such as `/dev/snd/midiC3D0` must
+instead use the sequencer API for this configuration.
+
+Hardware-tested with a KORG padKONTROL: `aseqdump` received note-on, note-off,
+and control-change events inside a nested Limen jail with only `/dev/snd/seq`
+exposed; `/dev/snd/timer` was not needed.
+
+An existing Limen jail cannot expose devices absent from its own `/dev`.
+Restart the outer session from the host with the device directive to test real
+hardware. Do not work around an outer sandbox's device restrictions.
+
 Make the project read-only:
 
 ```sh
@@ -571,6 +621,7 @@ unset-env NAME
 hide DIR
 ro-file FILE
 rw-file FILE
+dev-bind PATH
 persist HOME_RELATIVE_PATH
 ssh-dir DIR
 ```
@@ -587,8 +638,8 @@ CLI options
 Later layers override earlier scalar settings such as `profile`, `home`,
 `host-root`, `agent-tools`, `ssh-dir`, and individual environment variables.
 An `unset-env` directive participates in the same per-variable precedence as
-`env`. Directory binds, hidden directories, file binds, PATH additions, and
-persist directives are additive. `path` changes executable lookup only; use a
+`env`. Directory binds, hidden directories, file and device binds, PATH additions,
+and persist directives are additive. `path` changes executable lookup only; use a
 separate `ro` or `rw` directive when the directory also needs filesystem
 access. PATH additions from later layers are searched first. Within one file
 or command line, later additions are searched first. When the same normalized
@@ -682,8 +733,8 @@ and require typing `allow`.
 Project config and project presets also require typing `allow` for settings
 that can broaden access: `home read/write`, `profile local/external`,
 `cwd write`, `host-root read/system`, `net on`, `real-ssh`, `agent-tools read/write`,
-`agent-tools-dir`, `agent`, all `path` additions, and all `env`/`unset-env`
-changes. PATH additions are always dangerous because they
+`agent-tools-dir`, `agent`, all `dev-bind` device grants, all `path` additions,
+and all `env`/`unset-env` changes. PATH additions are always dangerous because they
 can shadow commands, including the command Limen launches. Environment changes
 can alter executable and tool behavior. This includes selecting another agent's state
 bucket or exposing a custom tools directory. These checks apply even if a
