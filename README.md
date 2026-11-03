@@ -956,6 +956,11 @@ limen --help
 
 ## Development
 
+For the proposed addition of files and directories to running sessions, see
+[Adding files and directories to running Limen sessions](LIVE-MOUNTS.md).
+The design includes a successful local feasibility experiment; the feature is
+not implemented yet.
+
 Run the test suite with:
 
 ```sh
