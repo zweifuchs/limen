@@ -1157,4 +1157,5 @@ trusted_device_output="$(run_limen_no_tty --no-project-config -n -C "$project" -
 assert_contains "$trusted_device_output" "[global config $xdg_config/limen/config; DANGEROUS]" 'trusted global device requires no prompt'
 assert_contains "$trusted_device_output" "[user preset $xdg_config/limen/presets/devices; DANGEROUS]" 'trusted user preset device requires no prompt'
 
+bash "$ROOT/tests/review-regressions.sh"
 printf 'all tests passed\n'

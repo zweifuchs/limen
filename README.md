@@ -230,6 +230,11 @@ Run a shell in the sandbox:
 limen
 ```
 
+Limen stops parsing options at the command name or an explicit `--`, preserving
+all subsequent arguments. Use `--` after options accepting multiple paths
+(`--ro`, `--rw`, `--path`, and similar) to mark where the command begins.
+An explicit command, with or without `--`, overrides a preset's default command.
+
 Give the sandbox one extra writable directory:
 
 ```sh

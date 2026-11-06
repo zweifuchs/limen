@@ -9,6 +9,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- Separate commands from Limen and Bubblewrap options, preserving bare-command
+  arguments and preventing preset commands from adding Bubblewrap mounts.
+- Normalize dot-only agent names to the default state bucket consistently.
 - Keep dry runs free of filesystem changes and defer missing bind-directory
   creation until policy approval and mount-plan validation finish.
 - Initialize the sandbox working directory before resolving symlinked

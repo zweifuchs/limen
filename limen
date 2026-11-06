@@ -403,9 +403,9 @@ validate_device_path() {
 
 sanitize_agent_name() {
   local name="$1"
-  name="$(basename "$name")"
+  name="$(basename -- "$name")"
   name="${name//[^A-Za-z0-9._-]/_}"
-  name="${name#.}"
+  while [[ "$name" == .* ]]; do name="${name#.}"; done
   [[ -n "$name" ]] || name="default"
   printf '%s\n' "$name"
 }
@@ -1493,14 +1493,18 @@ pre_scan_args() {
   local original_args=("$@")
   local i=0
   local arg
+  local start
 
   while [[ "$i" -lt "${#original_args[@]}" ]]; do
     arg="${original_args[$i]}"
 
     if [[ "$arg" == "--" ]]; then
+      USER_HAS_COMMAND=1
+      USER_CMD=("${original_args[@]:i+1}")
       break
     fi
 
+    start=$i
     case "$arg" in
       -C|--project)
         ((i += 1))
@@ -1549,6 +1553,7 @@ pre_scan_args() {
         ;;
       --profile|--agent|--cwd|--cwd-alias|--persist|--home|--host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--env|--unset-env|--dev-bind)
         # Option values and command arguments must not enable discovery.
+        (( i + 1 < ${#original_args[@]} )) || die "$arg requires a value"
         ((i += 2))
         ;;
       -b|--bind|--rw|-r|--ro-bind|--ro|--path|--hide|--rw-file|--ro-file)
@@ -1562,42 +1567,14 @@ pre_scan_args() {
         ((i += 1))
         ;;
       *)
+        USER_HAS_COMMAND=1
+        USER_CMD=("${original_args[@]:i}")
         break
         ;;
     esac
-  done
-}
-
-split_user_args() {
-  local original_args=("$@")
-  local i=0
-  local arg
-
-  USER_WRAPPER_ARGS=()
-  USER_CMD=()
-  USER_HAS_COMMAND=0
-
-  while [[ "$i" -lt "${#original_args[@]}" ]]; do
-    arg="${original_args[$i]}"
-    if [[ "$arg" == "--" ]]; then
-      USER_HAS_COMMAND=1
-      ((i += 1))
-      while [[ "$i" -lt "${#original_args[@]}" ]]; do
-        USER_CMD+=("${original_args[$i]}")
-        ((i += 1))
-      done
-      break
+    if [[ "$arg" != -p && "$arg" != --preset ]]; then
+      USER_WRAPPER_ARGS+=("${original_args[@]:start:i-start}")
     fi
-
-    case "$arg" in
-      -p|--preset)
-        ((i += 2))
-        ;;
-      *)
-        USER_WRAPPER_ARGS+=("$arg")
-        ((i += 1))
-        ;;
-    esac
   done
 }
 
@@ -1816,7 +1793,6 @@ if [[ "$SAW_HELP" == "1" ]]; then
   set -- "${ORIGINAL_ARGV[@]}"
 else
   discover_project_config
-  split_user_args "${ORIGINAL_ARGV[@]}"
   expand_config_inputs
   set -- "${EXPANDED_ARGV[@]}"
 fi
@@ -2891,6 +2867,7 @@ BWRAP_CMD=(
   --proc /proc
 
   --chdir "$CWD_MOUNT_PATH"
+  --
   "${CMD[@]}"
 )
 
