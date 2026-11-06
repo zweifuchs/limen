@@ -184,41 +184,73 @@ By default, `limen`:
 - hides the real home directory behind an empty tmpfs
 - gives the sandbox a separate agent SSH directory at `~/.local/share/limen/ssh`
 - stores per-command state under `~/.local/state/limen/<agent>`
+- isolates process IDs and `/proc` from host processes
 - replaces `/tmp` and `/var/tmp` with writable tmpfs scratch directories
 - keeps network access enabled unless `--no-net` is used
 
-## Install
+## Requirements
 
-Limen supports Linux and requires:
+For normal use, Limen requires:
 
-- Bash 4.3 or newer;
+- Linux with working mount, user, PID, IPC, and UTS namespaces. Bubblewrap must
+  be allowed to create them; host or container restrictions can prevent this
+  even when the executable is installed. `--no-net` also needs network
+  namespace support;
+- Bash 4.3 or newer, available as `bash` on `PATH`;
 - [Bubblewrap](https://github.com/containers/bubblewrap) with
   [`--bind-fd` support](https://github.com/containers/bubblewrap/releases/tag/v0.10.0)
-  (0.10.0 or newer, or a build with that feature backported);
-- GNU `realpath` from coreutils; and
-- a system on which Bubblewrap can create user namespaces, either through
-  unprivileged user namespaces or a setuid Bubblewrap installation.
+  (0.10.0 or newer, or a build with that feature backported), available as
+  `bwrap` on `PATH`. The build must also support `--unshare-pid`, `--file`,
+  `--perms`, and `--remount-ro` for process isolation and generated read-only
+  SSH wrappers;
+- GNU coreutils, including `realpath` with `-m` and `-s`, `readlink`, and
+  `stat -c`, plus the standard file utilities; and
+- an accessible host `/proc/self/fd`, used to open and validate state directories
+  before handing their file descriptors to Bubblewrap.
 
 It does not support macOS or Windows natively because Bubblewrap depends on
 Linux namespaces.
 
-Install Bubblewrap and coreutils first.
+The command you launch and its runtime must be installed and visible inside
+the sandbox. SSH, SCP, SFTP, and Git over SSH additionally need the OpenSSH
+client tools at `/usr/bin/ssh`, `/usr/bin/scp`, and `/usr/bin/sftp`, as applicable,
+and `/bin/sh` for the wrappers. With `--host-root none`, expose the required
+executables, loader, and libraries explicitly.
+
+## Install
+
+Install Bash, Bubblewrap, and coreutils first.
 
 Fedora:
 
 ```sh
-sudo dnf install bubblewrap coreutils
+sudo dnf install bash bubblewrap coreutils
 ```
 
 Debian or Ubuntu:
 
 ```sh
-sudo apt install bubblewrap coreutils
+sudo apt install bash bubblewrap coreutils
 ```
+
+Check the installed Bubblewrap build and namespace support:
+
+```sh
+bash --version
+bwrap --version
+bwrap --help | grep -F -- --bind-fd
+bwrap --ro-bind / / --unshare-pid --unshare-ipc --unshare-uts --proc /proc -- /bin/true
+```
+
+The help check should print the `--bind-fd` option; the last command should exit
+successfully. If the option is absent, upgrade Bubblewrap or install a build
+with the feature backported. Namespace errors need to be resolved in the host
+or outer container configuration. These checks do not prepare Limen state.
 
 Then put `limen` somewhere on your `PATH`:
 
 ```sh
+mkdir -p ~/.local/bin
 install -m 755 limen ~/.local/bin/limen
 ```
 
@@ -228,6 +260,44 @@ Check that it runs:
 limen --help
 limen --version
 ```
+
+`--help`, `--version`, and `--dry-run` do not launch Bubblewrap, so their success
+alone does not establish that the runtime requirements are met.
+
+## Current Fixes And Upgrade Notes
+
+The unreleased fixes from 2026-11-06 address the sandbox review findings:
+
+| Area | Current behavior |
+| --- | --- |
+| Commands | CLI command arguments survive configuration merging unchanged; preset and CLI commands cannot add Bubblewrap options. |
+| State and persistence | Managed backing directories reject symlink components and are mounted through validated open descriptors. Dot-only agent names use `default`; persistence destinations are independent of hidden host HOME symlinks. |
+| SSH | Generated wrappers are read-only and created only inside the sandbox. Existing SSH entries and permissions are preserved; real SSH mode accepts an absent optional config file. |
+| Project approval | Directory grants containing HOME or sensitive credential/configuration paths require dangerous-project approval, including symlink aliases. |
+| Processes | A separate PID namespace prevents commands from seeing or signalling host processes through process IDs. |
+| Temporary directories | Projects and explicit file/directory grants under `/tmp` and `/var/tmp` remain accessible with their requested permissions. |
+
+Two policy limits remain: visible filesystem Unix sockets can reach host
+services even on read-only mounts and with `--no-net`, and a workspace alias
+does not guarantee that the original project path is hidden. See
+[What Limen Does](#what-limen-does) and [Workspace Alias](#workspace-alias).
+
+When upgrading an existing setup:
+
+- Check Bubblewrap's `--bind-fd` support before replacing the launcher.
+- Managed state paths containing symlinks now fail with an error. Preserve any
+  needed data and replace those links with real directories. To relocate the
+  whole state store, configure `LIMEN_STATE_HOME` instead of linking individual
+  managed subdirectories.
+- Existing per-agent `bin` contents remain in place. Limen's generated SSH
+  wrappers now live at `/dev/shm/limen/bin` and precede that directory on `PATH`.
+  Existing SSH key permissions are no longer adjusted automatically; see [SSH](#ssh).
+- Start new sessions to use the fixes. Already-running sessions retain their
+  original mounts and process namespace.
+
+See the [review resolutions](REVIEW-FINDINGS-2026-11-03.md#resolution-update--2026-11-06)
+for all fourteen findings and their regression coverage, and the
+[changelog](CHANGELOG.md) for the complete list of changes.
 
 ## Quick Start
 
@@ -490,10 +560,11 @@ automatically. Agent names default to the command basename and are sanitized
 for use as state-directory names.
 
 Limen adds its read-only SSH wrappers and per-agent `bin` directory near the
-front of `PATH` and points
-`XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` at the agent's isolated
-state directories. The shared-tools `bin` directory precedes the per-agent
-directory when shared tools are enabled.
+front of `PATH` and points `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, and
+`XDG_DATA_HOME` at the agent's isolated state directories. The shared-tools
+`bin` directory precedes both when shared tools are enabled. The per-agent
+`bin` directory is optional and can hold your own executables; Limen no longer
+creates it or populates it with wrappers.
 
 State directories managed by Limen (the agent bucket, XDG directories, and
 persistence backing paths) must be real directories, without symlink components
@@ -917,10 +988,10 @@ rw ./project-tools/bin
 path ./project-tools/bin
 ```
 
-These explicit entries precede the shared-tools directory, Limen's per-agent
-wrapper directory, and the inherited `PATH`. Multiple entries use the
-configuration precedence rules described above. PATH entries may be absent at
-startup, but cannot contain `:`.
+These explicit entries precede the shared-tools directory, Limen's read-only
+SSH wrappers, the per-agent `bin` directory, and the inherited `PATH`. Multiple
+entries use the configuration precedence rules described above. PATH entries
+may be absent at startup, but cannot contain `:`.
 
 ## Environment
 
@@ -995,14 +1066,25 @@ For the proposed addition of files and directories to running sessions, see
 The design includes a successful local feasibility experiment; the feature is
 not implemented yet.
 
+Testing needs the runtime requirements above, `setsid` from util-linux, and
+OpenSSH's `ssh` client for the SSH regressions. Install ShellCheck for static
+analysis; the suite skips it when it is unavailable. Runtime tests create
+temporary fixtures in the checkout and scratch directories, which must be
+writable.
+
 Run the test suite with:
 
 ```sh
 tests/run-tests.sh
 ```
 
-The suite runs Bash syntax checks, ShellCheck when installed, and dry-run
-behavior checks for the main mount modes.
+The suite runs Bash syntax checks, ShellCheck when installed, configuration and
+dry-run checks, and real Bubblewrap runtime checks when namespaces are usable.
+It also runs [review regressions](tests/review-regressions.sh) covering command
+boundaries, approval checks, state manipulation across two launches, descriptor
+pinning, SSH, PID isolation, and projects under scratch roots. Runtime checks
+are reported as skipped when Bubblewrap cannot start; such a run does not
+verify runtime isolation on that host.
 
 ## Contact
 
