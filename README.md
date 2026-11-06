@@ -92,8 +92,10 @@ requested mounts; consult mount order and overlap notices for exceptions.
 Explicit directory binds on ancestors of the project mount run before the
 project mount, so a read-only parent preserves the project’s configured access.
 Binds targeting the project itself or its children still override that access.
-For example, an explicit read-only child overrides a writable project, while
-a later scratch mount at `/tmp` covers earlier binds underneath `/tmp`.
+For example, an explicit read-only child overrides a writable project.
+Scratch mounts at `/tmp` and `/var/tmp` precede project and explicit mounts, so
+projects and file grants beneath those paths remain accessible. Other host
+contents under those scratch directories stay hidden unless granted explicitly.
 Dry runs never create bind directories, persistent state, SSH files, or tools.
 
 Limen is a process sandbox, not a virtual machine. It shares the host kernel,
@@ -101,6 +103,15 @@ does not filter system calls, and leaves network access enabled by default. The
 default read-only host-root mount also allows broad read access outside the
 hidden HOME. For a narrower boundary, use `--host-root none` with explicit
 read-only runtime binds, and use `--no-net` when network access is unnecessary.
+Commands run in a separate PID namespace, so they cannot see or signal host
+processes through the sandbox's `/proc` and process IDs.
+
+Read-only mounts do not prevent connections to filesystem Unix sockets.
+`--no-net` isolates the network namespace, but a visible socket can still reach
+a host service and request actions that service permits. The default host-root
+mount can expose such sockets under `/run`. Use `--host-root system` to omit
+host runtime directories, or `--host-root none` with explicit runtime binds;
+also consider sockets in any directories you explicitly expose.
 
 ## Where Limen Helps
 
@@ -864,9 +875,10 @@ The alias must be an existing absolute host directory and cannot be `/`, a
 location under HOME, `/dev`, `/proc`, `/sys`, `/tmp`, or `/var/tmp`.
 Consequently, `--workspace` requires `/workspace` to exist on the host.
 
-This reduces path exposure during normal command execution. It does not remove
-absolute paths already present in project files, logs, git metadata, generated
-files, or dry-run output.
+The alias changes the working path. The original host path can remain visible
+through the default read-only host root, readable HOME, or explicit binds.
+Aliasing does not hide that path or remove absolute paths already present in
+project files, logs, git metadata, generated files, or dry-run output.
 
 ## Shared Tools
 

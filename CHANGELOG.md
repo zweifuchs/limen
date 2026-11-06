@@ -9,6 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- Isolate process IDs to prevent sandbox commands from signalling host processes.
+- Apply scratch mounts before project and explicit mounts, supporting projects
+  and selected files under `/tmp` and `/var/tmp` with their requested permissions.
+- Clarify that workspace aliases do not hide the original path and that
+  read-only mounts and `--no-net` do not block visible filesystem Unix sockets.
 - Generate SSH wrappers inside a read-only sandbox mount instead of writing
   through agent-writable state. Leave existing SSH files and modes unchanged,
   and allow real SSH mode without an optional config file.

@@ -1069,7 +1069,8 @@ assert_contains "$audit_output" "rw $audit_project/nested -> $audit_project/nest
 assert_contains "$audit_output" "Writable host paths:"$'\n'"  $home -> $home" 'writable HOME appears in writable path list'
 assert_contains "$audit_output" "$audit_project/nested overrides earlier access within" 'nested mount overlap explained'
 assert_contains "$audit_output" "$audit_project/nested covers earlier mount" 'duplicate mount replacement explained'
-assert_contains "$audit_output" '/tmp covers earlier mount' 'later scratch mount shadowing explained'
+assert_contains "$audit_output" "$audit_project overrides earlier access within" 'project mount follows scratch mount'
+assert_not_contains "$audit_output" '/tmp covers earlier mount' 'scratch mount does not shadow project mounts'
 ancestor_output="$(run_limen --no-project-config -n -C "$audit_project" --ro "$tmp" --ro "$audit_project/nested" -- bash)"
 assert_contains "$ancestor_output" "$audit_project overrides earlier access within" 'project overrides ancestor bind'
 assert_contains "$ancestor_output" "ro $tmp -> $tmp [CLI]" 'ancestor bind retains provenance'

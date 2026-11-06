@@ -99,9 +99,9 @@ Options:
   --cwd-alias PATH
       Mount the project/CWD at PATH inside the sandbox and start there.
       PATH must be an existing absolute host directory and cannot be /.
-      This hides the host project path from normal sandbox path lookups,
-      but does not hide paths stored in project files, logs, git metadata,
-      tool output, or dry-run output.
+      This changes the working path, but the original project path may remain
+      visible through the host-root mount or explicit binds. It does not remove
+      paths stored in project files, logs, git metadata, or tool output.
 
   --rw DIR...
   -b, --bind DIR...
@@ -220,7 +220,8 @@ Options:
       Enable network access.
 
   --no-net
-      Disable network access with --unshare-net.
+      Isolate networking with --unshare-net. Filesystem Unix sockets that
+      remain visible can still reach host services, even on read-only mounts.
 
   --real-ssh
       Mount the real ~/.ssh directory read-only instead of the
@@ -705,6 +706,7 @@ print_mount_plan() {
   local i j overlap=0 relation
   PLAN_SOURCES=() PLAN_DESTS=() PLAN_MODES=() PLAN_ORIGINS=()
   collect_plan_mounts "${SETTING_ORIGINS[host-root]:-default host root}" root "${HOST_ROOT_BIND_ARGS[@]}"
+  collect_plan_mounts "automatic scratch; explicit mounts follow" scratch --tmpfs /tmp --tmpfs /var/tmp
   collect_plan_mounts "${SETTING_ORIGINS[home]:-$profile_origin}" home "${HOME_MOUNT_ARGS[@]}"
   collect_plan_mounts "automatic read-only setup root (--find-config)" setup "${SETUP_ROOT_BIND_ARGS[@]}"
   collect_plan_mounts "explicit project ancestor bind" ancestors "${PROJECT_ANCESTOR_BIND_ARGS[@]}"
@@ -715,7 +717,7 @@ print_mount_plan() {
   collect_plan_mounts "explicit bind" binds "${BIND_ARGS[@]}"
   collect_plan_mounts "hidden directory (remounted read-only after file exceptions)" hides "${HIDE_ARGS[@]}"
   collect_plan_mounts "explicit file bind" files "${FILE_BIND_ARGS[@]}"
-  collect_plan_mounts "automatic scratch/devices/proc" virtual --tmpfs /tmp --tmpfs /var/tmp --dev /dev
+  collect_plan_mounts "automatic devices" virtual --dev /dev
   collect_plan_mounts "explicit device access (DANGEROUS)" devices "${DEVICE_BIND_ARGS[@]}"
   collect_plan_mounts "automatic proc" proc --proc /proc
   collect_plan_mounts "generated SSH wrappers; finalized read-only" wrappers --tmpfs /dev/shm/limen
@@ -773,6 +775,7 @@ print_dry_run() {
   printf '  profile: %s\n' "$PROFILE"
   printf '  agent: %s\n' "$AGENT_NAME"
   printf '  network: %s\n' "$network_status"
+  printf '  processes: isolated PID namespace\n'
   printf '  host root: %s\n' "$HOST_ROOT_MODE"
   printf '  policy sources: profile [%s], HOME [%s], network [%s], host root [%s]\n' \
     "${SETTING_ORIGINS[profile]:-default}" \
@@ -2910,9 +2913,13 @@ BWRAP_CMD=(
   --die-with-parent
   --unshare-ipc
   --unshare-uts
+  --unshare-pid
   "${NET_ARGS[@]}"
 
   "${HOST_ROOT_BIND_ARGS[@]}"
+
+  --tmpfs /tmp
+  --tmpfs /var/tmp
 
   "${HOME_MOUNT_ARGS[@]}"
   "${SETUP_ROOT_BIND_ARGS[@]}"
@@ -2934,9 +2941,6 @@ BWRAP_CMD=(
   --setenv XDG_CACHE_HOME "$AGENT_STATE/cache"
   --setenv XDG_CONFIG_HOME "$AGENT_STATE/config"
   --setenv XDG_DATA_HOME "$AGENT_STATE/share"
-
-  --tmpfs /tmp
-  --tmpfs /var/tmp
 
   --dev /dev
   "${DEVICE_BIND_ARGS[@]}"

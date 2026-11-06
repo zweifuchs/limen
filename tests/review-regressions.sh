@@ -5,7 +5,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIMEN="$ROOT/limen"
 fixture="$(mktemp -d "$ROOT/.limen-regressions.XXXXXX")"
-trap 'rm -rf -- "$fixture"' EXIT
+host_pid=""
+scratch_fixture=""
+cleanup() {
+  if [[ -n "$host_pid" ]]; then
+    kill "$host_pid" 2>/dev/null || true
+    wait "$host_pid" 2>/dev/null || true
+  fi
+  [[ -z "$scratch_fixture" ]] || rm -rf -- "$scratch_fixture"
+  rm -rf -- "$fixture"
+}
+trap cleanup EXIT
 mkdir -p "$fixture"/{home,project/.limen/presets,config/presets,state,data,reference}
 printf 'private\n' > "$fixture/home/private"
 printf 'reference\n' > "$fixture/reference/file"
@@ -174,6 +184,46 @@ HOOK
   '
   [[ ! -e "$fixture/unused-ssh" ]] || fail 'real SSH mode prepared unused shared SSH'
   ok 'real SSH and Git work without an optional SSH config or unused shared directory'
+
+  sleep 60 &
+  host_pid=$!
+  run --profile locked --no-net -- /bin/sh -ec '
+    test ! -e "/proc/$1"
+    ! kill -TERM "$1" 2>/dev/null
+    sleep 0.01 &
+    wait
+  ' sh "$host_pid"
+  kill -0 "$host_pid" || fail 'sandbox signalled host process'
+  kill "$host_pid"
+  wait "$host_pid" 2>/dev/null || true
+  host_pid=""
+  if run -- /bin/sh -c 'exit 42'; then fail 'exit status lost'; else [[ $? == 42 ]] || fail 'exit status changed'; fi
+  if run -- /bin/sh -c 'kill -TERM $$'; then fail 'signal status lost'; else [[ $? == 143 ]] || fail 'signal status changed'; fi
+  ok 'PID isolation protects host processes and preserves child and signal exit status'
+
+  for scratch_root in /tmp /var/tmp; do
+    scratch_fixture="$(mktemp -d "$scratch_root/limen-regressions.XXXXXX")"
+    mkdir -p "$scratch_fixture/project/restricted" "$scratch_fixture/reference"
+    printf secret > "$scratch_fixture/hidden-sibling"
+    printf reference > "$scratch_fixture/reference/file"
+    run -C "$scratch_fixture/project" --ro "$scratch_fixture/project/restricted" \
+      --ro-file "$scratch_fixture/reference/file" -- /bin/sh -ec '
+        touch ./writable
+        ! touch ./restricted/denied 2>/dev/null
+        test "$(cat "$1/reference/file")" = reference
+        test ! -e "$1/hidden-sibling"
+      ' sh "$scratch_fixture"
+    [[ -f "$scratch_fixture/project/writable" ]] || fail 'scratch project write lost'
+    run -C "$scratch_fixture/project" --cwd read --rw "$scratch_fixture/project/restricted" -- /bin/sh -ec '
+      ! touch ./denied 2>/dev/null
+      touch ./restricted/allowed
+    '
+    rm -rf -- "$scratch_fixture"
+    scratch_fixture=""
+  done
+  run --ro /tmp -- /bin/sh -ec 'ssh -G example.invalid >/dev/null 2>&1'
+  run --host-root system -- /bin/sh -ec 'test ! -e /run'
+  ok 'scratch projects and explicit file grants work with read/write restrictions intact'
 else
   ok 'command boundary runtime regressions skipped (Bubblewrap unavailable)'
 fi

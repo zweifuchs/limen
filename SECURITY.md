@@ -29,10 +29,16 @@ is not a virtual machine or a complete security boundary.
 In particular:
 
 - sandboxed processes share the host kernel;
+- commands use a separate PID namespace and `/proc`, isolating host process IDs
+  and signals;
 - Limen does not install a seccomp policy;
 - the host root is readable by default, except for paths hidden or replaced by
   more specific mounts;
-- network access is enabled unless `--no-net` is used; and
+- network access is enabled unless `--no-net` is used;
+- filesystem Unix sockets on visible mounts remain usable, including on
+  read-only mounts and with `--no-net`. Their services may perform host actions
+  beyond the sandbox's direct file access. `--host-root system` omits host
+  `/run`; explicitly exposed directories can still contain sockets;
 - the caller's environment is inherited, so credentials stored in environment
   variables remain visible unless they are removed before starting Limen; and
 - explicitly writable binds, agent state, shared tools, and selected SSH
@@ -42,6 +48,13 @@ Reports about escapes from the intended resolved mount policy, unsafe path
 handling, unintended exposure of the real home or SSH material, or bypasses of
 project-config validation are in scope. Kernel and Bubblewrap vulnerabilities
 should also be reported to their respective upstream projects.
+
+Generated SSH wrappers live in a read-only sandbox tmpfs, never in persistent
+agent-writable files. Limen leaves existing SSH entries and their modes alone.
+Managed state directories reject symlink components below the configured state
+root; directory creation walks opened parents, and Bubblewrap receives the
+validated directory descriptors for state and persistence mounts. Explicit host
+binds still follow the documented path-based grant model.
 
 ## Explicit Device Access
 
