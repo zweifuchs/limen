@@ -1086,6 +1086,9 @@ pinning, SSH, PID isolation, and projects under scratch roots. Runtime checks
 are reported as skipped when Bubblewrap cannot start; such a run does not
 verify runtime isolation on that host.
 
+The [practical test checklist](TEST-TODO.md) records the completed local smoke
+tests and the remaining checks with everyday agent and SSH settings.
+
 ## Contact
 
 alfred.eichenseher(AT)googlemail.com
