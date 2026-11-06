@@ -181,7 +181,9 @@ By default, `limen`:
 Limen supports Linux and requires:
 
 - Bash 4.3 or newer;
-- [Bubblewrap](https://github.com/containers/bubblewrap);
+- [Bubblewrap](https://github.com/containers/bubblewrap) with
+  [`--bind-fd` support](https://github.com/containers/bubblewrap/releases/tag/v0.10.0)
+  (0.10.0 or newer, or a build with that feature backported);
 - GNU `realpath` from coreutils; and
 - a system on which Bubblewrap can create user namespaces, either through
   unprivileged user namespaces or a setuid Bubblewrap installation.
@@ -476,10 +478,18 @@ When the selected agent name is `pi` and HOME is hidden, Limen persists `~/.pi`
 automatically. Agent names default to the command basename and are sanitized
 for use as state-directory names.
 
-Limen adds its per-agent `bin` directory near the front of `PATH` and points
+Limen adds its read-only SSH wrappers and per-agent `bin` directory near the
+front of `PATH` and points
 `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` at the agent's isolated
 state directories. The shared-tools `bin` directory precedes the per-agent
 directory when shared tools are enabled.
+
+State directories managed by Limen (the agent bucket, XDG directories, and
+persistence backing paths) must be real directories, without symlink components
+below the configured state root. Limen opens and validates these directories
+before passing their descriptors to Bubblewrap; replacing a backing path during
+startup cannot redirect that mount. Persistence destinations are normalized as
+HOME-relative sandbox paths, independently of symlinks in the hidden host HOME.
 
 Use `--home read` or `--home write` only when you intentionally want broader
 home access:
@@ -500,8 +510,11 @@ Instead, `~/.ssh` inside the sandbox is backed by:
 ```
 
 Shared or configured SSH directories are writable. Limen creates
-`known_hosts` and a strict default SSH config when they are missing, and its
-per-agent `ssh`, `scp`, and `sftp` wrappers consistently use that config.
+`known_hosts` and a strict default SSH config when they are missing. Existing
+files, symlinks, and directory permissions are left alone; imported private keys
+should have mode `0600`. Generated `ssh`, `scp`, and `sftp` wrappers use that
+config and live only in a read-only sandbox directory at `/dev/shm/limen/bin`.
+Limen no longer writes wrappers into persistent agent state.
 
 Use a separate SSH directory for a project or account:
 
@@ -515,7 +528,9 @@ Use your real host SSH directory only when that is deliberate:
 limen --real-ssh -- codex
 ```
 
-That mounts the real `~/.ssh` read-only.
+That mounts the real `~/.ssh` read-only. If its optional `config` file is absent,
+the wrappers use `/dev/null` as an empty config. This mode does not prepare or
+modify the unused shared SSH directory.
 
 Limen does not clear an inherited `SSH_AUTH_SOCK`. With the default host-root
 mount, a reachable host SSH-agent socket may make identities loaded in that

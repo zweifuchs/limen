@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Shell snippets expand variables inside the sandbox.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -86,6 +87,93 @@ EOF
   [[ ! -e "$fixture/project/printf" && ! -e "$fixture/project/hello" ]] || fail 'command consumed as directories'
   rm "$fixture/config/config"
   ok 'bare command runs with trailing config directory directive'
+
+  run --agent wrappers -- /bin/sh -ec '
+    state="${XDG_CONFIG_HOME%/config}"
+    mkdir -p "$state/bin"
+    for name in ssh scp sftp; do ln -s "$HOME/private" "$state/bin/$name"; done
+  '
+  run --agent wrappers -- /bin/sh -ec '
+    test "$(command -v ssh)" = /dev/shm/limen/bin/ssh
+    ! touch /dev/shm/limen/bin/ssh 2>/dev/null
+    ssh -G example.invalid >/dev/null 2>&1
+  '
+  [[ "$(cat "$fixture/home/private")" == private ]] || fail 'wrapper symlink changed private file'
+  rm -r "$fixture/state/wrappers/bin"
+  ln -s "$fixture/home" "$fixture/state/wrappers/bin"
+  run --agent wrappers -- true
+  [[ ! -e "$fixture/home/ssh" ]] || fail 'wrapper parent symlink followed'
+  ok 'generated wrappers are read-only and never written through agent state links'
+
+  run --agent persistence -- /bin/sh -ec '
+    state="${XDG_CONFIG_HOME%/config}"
+    ln -s "$HOME" "$state/home/saved"
+  '
+  reject --agent persistence --persist saved -- true
+  contains "$rejection" 'must not contain symlinks' 'persistence source symlink'
+  reject --agent persistence --persist saved/new-directory -- true
+  [[ ! -e "$fixture/home/new-directory" ]] || fail 'persistence created directory outside state'
+  run --agent pi -- /bin/sh -ec '
+    state="${XDG_CONFIG_HOME%/config}"
+    ln -s "$HOME" "$state/home/parent"
+  '
+  reject --agent pi --persist parent/new-directory -- true
+  # Replace the automatic Pi backing directory between sessions.
+  rmdir "$fixture/state/pi/home/.pi"
+  ln -s "$fixture/home" "$fixture/state/pi/home/.pi"
+  reject --agent pi -- true
+  contains "$rejection" 'must not contain symlinks' 'automatic Pi persistence'
+  ok 'persistence rejects escaped sources and parents across launches, including Pi'
+
+  run --agent pinned --persist saved -- /bin/sh -ec 'printf original > "$HOME/saved/value"'
+  mkdir "$fixture/hooks"
+  cat > "$fixture/hooks/bwrap" <<'HOOK'
+#!/usr/bin/env bash
+set -euo pipefail
+mv -- "$LIMEN_TEST_SWAP" "$LIMEN_TEST_SWAP.original"
+ln -s -- "$LIMEN_TEST_PRIVATE" "$LIMEN_TEST_SWAP"
+exec "$LIMEN_TEST_BWRAP" "$@"
+HOOK
+  chmod 755 "$fixture/hooks/bwrap"
+  real_bwrap="$(command -v bwrap)"
+  PATH="$fixture/hooks:$PATH" LIMEN_TEST_BWRAP="$real_bwrap" \
+    LIMEN_TEST_SWAP="$fixture/state/pinned/home/saved" LIMEN_TEST_PRIVATE="$fixture/home" \
+    run --agent pinned --persist saved -- /bin/sh -ec '
+      test "$(cat "$HOME/saved/value")" = original
+      printf pinned > "$HOME/saved/value"
+    '
+  [[ "$(cat "$fixture/state/pinned/home/saved.original/value")" == pinned ]] || fail 'backing directory was not pinned'
+  [[ ! -e "$fixture/home/value" ]] || fail 'replacement symlink redirected persistence'
+  ok 'replacing a persistence path just before Bubblewrap cannot redirect its open descriptor'
+
+  ln -s actual "$fixture/home/requested"
+  run --agent lexical --persist requested -- /bin/sh -ec '
+    test -d "$HOME/requested"
+    test ! -e "$HOME/actual"
+    printf persisted > "$HOME/requested/value"
+  '
+  [[ "$(cat "$fixture/state/lexical/home/requested/value")" == persisted ]] || fail 'lexical persistence backing'
+  reject --persist ../escape -- true
+  ok 'persistence destinations are HOME-relative sandbox paths, independent of hidden host links'
+
+  mkdir -p "$fixture/ssh/keys"
+  chmod 700 "$fixture/ssh/keys"
+  ln -s "$fixture/home/private" "$fixture/ssh/known_hosts"
+  ln -s "$fixture/home/private" "$fixture/ssh/config"
+  chmod 640 "$fixture/home/private"
+  run --ssh-dir "$fixture/ssh" -- true
+  [[ "$(stat -c %a "$fixture/ssh/keys")" == 700 ]] || fail 'SSH directory lost traversal permission'
+  [[ "$(stat -c %a "$fixture/home/private")" == 640 ]] || fail 'SSH symlink target permissions changed'
+  [[ "$(cat "$fixture/home/private")" == private ]] || fail 'SSH symlink target overwritten'
+  ok 'SSH preparation preserves existing directories, files, and symlink targets'
+
+  mkdir -p "$fixture/home/.ssh"
+  run --real-ssh --ssh-dir "$fixture/unused-ssh" -- ssh -G example.invalid >/dev/null 2>&1
+  run --real-ssh --ssh-dir "$fixture/unused-ssh" -- /bin/sh -ec '
+    "$GIT_SSH_COMMAND" -G example.invalid >/dev/null 2>&1
+  '
+  [[ ! -e "$fixture/unused-ssh" ]] || fail 'real SSH mode prepared unused shared SSH'
+  ok 'real SSH and Git work without an optional SSH config or unused shared directory'
 else
   ok 'command boundary runtime regressions skipped (Bubblewrap unavailable)'
 fi

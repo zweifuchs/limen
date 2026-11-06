@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- Generate SSH wrappers inside a read-only sandbox mount instead of writing
+  through agent-writable state. Leave existing SSH files and modes unchanged,
+  and allow real SSH mode without an optional config file.
+- Validate and pin state/persistence directories using Bubblewrap's `--bind-fd`
+  support; reject symlink components and normalize persistence destinations
+  independently of hidden host HOME symlinks.
 - Require dangerous-project approval for directory grants containing HOME or
   sensitive credential/configuration directories, including symlink aliases.
 - Separate commands from Limen and Bubblewrap options, preserving bare-command

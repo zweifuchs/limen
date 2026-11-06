@@ -718,6 +718,7 @@ print_mount_plan() {
   collect_plan_mounts "automatic scratch/devices/proc" virtual --tmpfs /tmp --tmpfs /var/tmp --dev /dev
   collect_plan_mounts "explicit device access (DANGEROUS)" devices "${DEVICE_BIND_ARGS[@]}"
   collect_plan_mounts "automatic proc" proc --proc /proc
+  collect_plan_mounts "generated SSH wrappers; finalized read-only" wrappers --tmpfs /dev/shm/limen
 
   printf 'Mount order and permission sources:\n'
   printf '  Later mounts replace earlier access at their destination.\n'
@@ -872,44 +873,87 @@ print_dry_run() {
   print_mount_plan
 }
 
+validate_state_path() {
+  local path="$1"
+  while [[ "$path" != "$LIMEN_STATE_HOME" ]]; do
+    [[ ! -L "$path" ]] || die "agent state path must not contain symlinks: $path"
+    [[ ! -e "$path" || -d "$path" ]] || die "agent state path is not a directory: $path"
+    path="${path%/*}"
+  done
+}
+
+# Walk from an already-open trusted directory. Never mkdir through a symlink,
+# and pass the checked descriptor to Bubblewrap instead of reopening its path.
+open_state_directory() {
+  local root_fd="$1" expected="$2" relative="$3" output="$4"
+  local walk_fd next_fd component child
+  local components=()
+  exec {walk_fd}<&"$root_fd"
+  IFS=/ read -r -a components <<< "$relative"
+  for component in "${components[@]}"; do
+    child="/proc/self/fd/$walk_fd/$component"
+    expected+="/$component"
+    [[ ! -L "$child" ]] || die "agent state path must not contain symlinks: $expected"
+    if [[ ! -e "$child" ]]; then
+      mkdir -m 700 -- "$child" || [[ -d "$child" ]] || die "cannot create agent state: $expected"
+    fi
+    [[ -d "$child" ]] || die "agent state path is not a directory: $expected"
+    exec {next_fd}< "$child"
+    [[ "$(readlink -- "/proc/self/fd/$next_fd")" == "$expected" ]] || \
+      die "agent state path changed or resolves outside its directory: $expected"
+    exec {walk_fd}<&-
+    walk_fd="$next_fd"
+  done
+  printf -v "$output" '%s' "$walk_fd"
+}
+
+pin_directory_binds() {
+  local -n args="$1"
+  local i source fd
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    [[ "${args[$i]}" == --bind ]] || continue
+    source="${args[$((i + 1))]}"
+    [[ -n "${PINNED_DIRS[$source]:-}" ]] || continue
+    exec {fd}<&"${PINNED_DIRS[$source]}"
+    args[i]=--bind-fd
+    args[i + 1]="$fd"
+    i=$((i + 2))
+  done
+}
+
 prepare_state() {
-  mkdir -p \
-    "$LIMEN_DATA_HOME" \
-    "$SSH_DIR" \
-    "$LIMEN_STATE_HOME" \
-    "$AGENT_STATE" \
-    "$AGENT_BIN" \
-    "$AGENT_STATE/cache" \
-    "$AGENT_STATE/config" \
-    "$AGENT_STATE/share" \
-    "$AGENT_STATE/home"
-
-  if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
-    mkdir -p "$AGENT_TOOLS_DIR/bin"
-  fi
-
-  chmod 700 "$SSH_DIR"
-
-  touch "$SSH_DIR/known_hosts"
-  chmod 644 "$SSH_DIR/known_hosts"
-
-  for key in "$SSH_DIR"/*; do
-    [[ -e "$key" ]] || continue
-    case "$key" in
-      *.pub|*/known_hosts)
-        chmod 644 "$key"
-        ;;
-      */config)
-        chmod 600 "$key"
-        ;;
-      *)
-        chmod 600 "$key"
-        ;;
-    esac
+  local state_home_fd state_fd fd path source ssh_fd wrapper
+  mkdir -p -- "$LIMEN_STATE_HOME"
+  exec {state_home_fd}< "$LIMEN_STATE_HOME"
+  open_state_directory "$state_home_fd" "$LIMEN_STATE_HOME" "$AGENT_NAME" state_fd
+  exec {state_home_fd}<&-
+  PINNED_DIRS["$AGENT_STATE"]="$state_fd"
+  for path in cache config share home; do
+    open_state_directory "$state_fd" "$AGENT_STATE" "$path" fd
+    exec {fd}<&-
+  done
+  for source in "${PERSIST_SOURCES[@]}"; do
+    open_state_directory "$state_fd" "$AGENT_STATE" "${source#"$AGENT_STATE/"}" fd
+    PINNED_DIRS["$source"]="$fd"
   done
 
-  if [[ ! -f "$SSH_DIR/config" ]]; then
-    cat > "$SSH_DIR/config" <<'EOF'
+  if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
+    mkdir -p -- "$AGENT_TOOLS_DIR/bin"
+  fi
+
+  if [[ "$REAL_SSH" == 0 ]]; then
+    (umask 077; mkdir -p -- "$SSH_DIR")
+    exec {ssh_fd}< "$SSH_DIR"
+    PINNED_DIRS["$SSH_DIR"]="$ssh_fd"
+    # Create defaults exclusively; leave existing files, links, and modes alone.
+    # In particular, a sandbox may have replaced these entries since last run.
+    path="/proc/self/fd/$ssh_fd/known_hosts"
+    if [[ ! -e "$path" && ! -L "$path" ]]; then
+      (umask 077; set -o noclobber; : > "$path") || die "cannot create $SSH_DIR/known_hosts"
+    fi
+    path="/proc/self/fd/$ssh_fd/config"
+    if [[ ! -e "$path" && ! -L "$path" ]]; then
+      (umask 077; set -o noclobber; cat > "$path" <<'EOF'
 Host *
   IdentityFile ~/.ssh/agent_ed25519
   IdentityFile ~/.ssh/pi_agent_ed25519
@@ -917,25 +961,20 @@ Host *
   UserKnownHostsFile ~/.ssh/known_hosts
   StrictHostKeyChecking yes
 EOF
-    chmod 600 "$SSH_DIR/config"
+      ) || die "cannot create $SSH_DIR/config"
+    fi
   fi
 
-  cat > "$AGENT_BIN/ssh" <<'EOF'
-#!/usr/bin/env bash
-exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"
-EOF
-
-  cat > "$AGENT_BIN/scp" <<'EOF'
-#!/usr/bin/env bash
-exec /usr/bin/scp -F "$HOME/.ssh/config" "$@"
-EOF
-
-  cat > "$AGENT_BIN/sftp" <<'EOF'
-#!/usr/bin/env bash
-exec /usr/bin/sftp -F "$HOME/.ssh/config" "$@"
-EOF
-
-  chmod 755 "$AGENT_BIN/ssh" "$AGENT_BIN/scp" "$AGENT_BIN/sftp"
+  WRAPPER_ARGS=(--tmpfs /dev/shm/limen --dir "$AGENT_BIN")
+  for wrapper in ssh scp sftp; do
+    if [[ "$REAL_SSH" == 1 ]]; then
+      exec {fd}<<< $'#!/bin/sh\nconfig="$HOME/.ssh/config"\n[ -e "$config" ] || config=/dev/null\nexec /usr/bin/"${0##*/}" -F "$config" "$@"'
+    else
+      exec {fd}<<< $'#!/bin/sh\nexec /usr/bin/"${0##*/}" -F "$HOME/.ssh/config" "$@"'
+    fi
+    WRAPPER_ARGS+=(--perms 0755 --file "$fd" "$AGENT_BIN/$wrapper")
+  done
+  WRAPPER_ARGS+=(--remount-ro /dev/shm/limen)
 }
 
 write_init_config() {
@@ -1709,6 +1748,9 @@ EXTRA_RW_FILES=()
 EXTRA_RO_FILES=()
 EXTRA_DEVICES=()
 PENDING_BIND_DIRS=()
+PERSIST_SOURCES=()
+declare -A PINNED_DIRS=()
+WRAPPER_ARGS=()
 declare -A BIND_DETAILS=()
 declare -A BIND_ORIGINS=()
 declare -A SETTING_ORIGINS=()
@@ -2258,7 +2300,10 @@ DEFAULT_SSH_DIR="$(realpath_m "$LIMEN_DATA_HOME/ssh")"
 SSH_DIR="$(realpath_m "${SSH_DIR:-$DEFAULT_SSH_DIR}")"
 
 AGENT_STATE="$LIMEN_STATE_HOME/$AGENT_NAME"
-AGENT_BIN="$AGENT_STATE/bin"
+AGENT_BIN="/dev/shm/limen/bin"
+for path in "$AGENT_STATE" "$AGENT_STATE/cache" "$AGENT_STATE/config" "$AGENT_STATE/share" "$AGENT_STATE/home"; do
+  validate_state_path "$path"
+done
 
 if [[ ! -d "$PROJECT" ]]; then
   die "PROJECT is not a directory: $PROJECT"
@@ -2587,7 +2632,7 @@ add_persist_bind() {
   [[ -n "$rel" ]] || die "--persist path cannot be empty"
   [[ "$rel" != /* ]] || die "--persist path must be relative to HOME: $rel"
 
-  dest="$(realpath_m "$REAL_HOME/$rel")"
+  dest="$(realpath_ms "$REAL_HOME/$rel")"
   case "$dest" in
     "$REAL_HOME"/*)
       ;;
@@ -2600,7 +2645,8 @@ add_persist_bind() {
   [[ -n "$suffix" ]] || die "--persist cannot target HOME itself"
 
   src="$AGENT_STATE/home/$suffix"
-  PENDING_BIND_DIRS+=("$src")
+  validate_state_path "$src"
+  PERSIST_SOURCES+=("$src")
 
   BIND_ARGS+=(--dir "$dest")
   BIND_ARGS+=(--bind "$src" "$dest")
@@ -2831,12 +2877,32 @@ for index in "${!EFFECTIVE_ENV_NAMES[@]}"; do
   fi
 done
 
-PATH_VALUE="$AGENT_BIN:$PATH"
+PATH_VALUE="$AGENT_BIN:$AGENT_STATE/bin:$PATH"
 if [[ "$AGENT_TOOLS_MODE" != "none" ]]; then
   PATH_VALUE="$AGENT_TOOLS_DIR/bin:$PATH_VALUE"
 fi
 for ((index = ${#EFFECTIVE_PATH_DIRS[@]} - 1; index >= 0; index--)); do
   PATH_VALUE="${EFFECTIVE_PATH_DIRS[$index]}:$PATH_VALUE"
+done
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  print_symlink_binds
+  print_dry_run
+  exit 0
+fi
+
+print_symlink_binds >&2
+for path in "${PENDING_BIND_DIRS[@]}"; do
+  mkdir -p -- "$path" || die "could not create bind directory: $path"
+done
+prepare_state
+pin_directory_binds LIMEN_STATE_BIND_ARGS
+pin_directory_binds SSH_BIND_ARGS
+pin_directory_binds PROJECT_ANCESTOR_BIND_ARGS
+pin_directory_binds BIND_ARGS
+# Recheck after interactive approval and setup, immediately before Bubblewrap.
+for index in "${!EXTRA_DEVICES[@]}"; do
+  validate_device_path "${EXTRA_DEVICES[$index]}" "${BIND_ORIGINS[dev-bind|$index]}"
 done
 
 BWRAP_CMD=(
@@ -2864,7 +2930,7 @@ BWRAP_CMD=(
   --setenv HOME "$REAL_HOME"
   "${BWRAP_ENV_ARGS[@]}"
   --setenv PATH "$PATH_VALUE"
-  --setenv GIT_SSH_COMMAND "ssh -F $REAL_HOME/.ssh/config"
+  --setenv GIT_SSH_COMMAND "$AGENT_BIN/ssh"
   --setenv XDG_CACHE_HOME "$AGENT_STATE/cache"
   --setenv XDG_CONFIG_HOME "$AGENT_STATE/config"
   --setenv XDG_DATA_HOME "$AGENT_STATE/share"
@@ -2875,25 +2941,11 @@ BWRAP_CMD=(
   --dev /dev
   "${DEVICE_BIND_ARGS[@]}"
   --proc /proc
+  "${WRAPPER_ARGS[@]}"
 
   --chdir "$CWD_MOUNT_PATH"
   --
   "${CMD[@]}"
 )
 
-if [[ "$DRY_RUN" == "1" ]]; then
-  print_symlink_binds
-  print_dry_run
-  exit 0
-fi
-
-print_symlink_binds >&2
-for path in "${PENDING_BIND_DIRS[@]}"; do
-  mkdir -p -- "$path" || die "could not create bind directory: $path"
-done
-prepare_state
-# Recheck after interactive approval and setup, immediately before Bubblewrap.
-for index in "${!EXTRA_DEVICES[@]}"; do
-  validate_device_path "${EXTRA_DEVICES[$index]}" "${BIND_ORIGINS[dev-bind|$index]}"
-done
 exec "${BWRAP_CMD[@]}"
