@@ -465,6 +465,7 @@ path_is_or_under() {
 
 is_dangerous_project_bind() {
   local path="$1"
+  local mode="$2"
   local sensitive
   local exact_sensitive_paths=(
     "/"
@@ -492,10 +493,19 @@ is_dangerous_project_bind() {
     if [[ "$path" == "$sensitive" ]]; then
       return 0
     fi
+    if [[ "$mode" == --ro || "$mode" == --rw ]] && path_is_or_under "$sensitive" "$path"; then
+      return 0
+    fi
   done
 
   for sensitive in "${subtree_sensitive_paths[@]}"; do
+    subtree_sensitive_paths+=("$(realpath_m "$sensitive")")
+  done
+  for sensitive in "${subtree_sensitive_paths[@]}"; do
     if path_is_or_under "$path" "$sensitive"; then
+      return 0
+    fi
+    if [[ "$mode" == --ro || "$mode" == --rw ]] && path_is_or_under "$sensitive" "$path"; then
       return 0
     fi
   done
@@ -1402,7 +1412,7 @@ check_project_config_binds() {
         dangerous=1
         has_dangerous=1
       fi
-    elif is_dangerous_project_bind "$path" || is_dangerous_project_bind "$(realpath_m "$path")"; then
+    elif is_dangerous_project_bind "$path" "$mode" || is_dangerous_project_bind "$(realpath_m "$path")" "$mode"; then
       dangerous=1
       has_dangerous=1
     fi

@@ -13,7 +13,7 @@ fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 ok() { printf 'ok - %s\n' "$*"; }
 contains() { [[ "$1" == *"$2"* ]] || fail "$3: missing $2"; }
 run() {
-  env -u AGENT_NAME -u AGENT_PROFILE -u NET -u PROJECT \
+  setsid --wait env -u AGENT_NAME -u AGENT_PROFILE -u NET -u PROJECT \
     HOME="$fixture/home" LIMEN_CONFIG_HOME="$fixture/config" \
     LIMEN_STATE_HOME="$fixture/state" LIMEN_DATA_HOME="$fixture/data" \
     "$LIMEN" -C "$fixture/project" "$@"
@@ -48,6 +48,23 @@ for name in . .. ... .... .....; do
   contains "$output" "$fixture/state/default ->" 'dot-only agent name'
 done
 ok 'dot-only agent names use the default state bucket'
+
+mkdir -p "$fixture/home/.config/gh" "$fixture/home/notes"
+ln -s "$fixture/home/.config" "$fixture/config-alias"
+for policy in "$fixture/project/.limen/config" "$fixture/project/.limen/presets/ancestor"; do
+  policy_args=()
+  [[ "$policy" != */ancestor ]] || policy_args=(-p ancestor)
+  for path in "$fixture/home/.config" "$fixture" "$fixture/config-alias"; do
+    printf 'ro %s\n' "$path" > "$policy"
+    reject --yes-project-config -n "${policy_args[@]}" -- true
+    contains "$rejection" 'dangerous .limen settings were not accepted' 'sensitive ancestor requires approval'
+    run --allow-dangerous-project-config -n "${policy_args[@]}" -- true >/dev/null 2>&1
+  done
+  printf 'ro %s\n' "$fixture/home/notes" > "$policy"
+  run --yes-project-config -n "${policy_args[@]}" -- true >/dev/null 2>&1
+  rm "$policy"
+done
+ok 'sensitive ancestor grants require dangerous approval; ordinary HOME subdirectories do not'
 
 if bwrap --ro-bind / / --unshare-pid -- /bin/true 2>/dev/null; then
   cat > "$fixture/project/.limen/presets/inject" <<EOF

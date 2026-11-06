@@ -9,6 +9,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- Require dangerous-project approval for directory grants containing HOME or
+  sensitive credential/configuration directories, including symlink aliases.
 - Separate commands from Limen and Bubblewrap options, preserving bare-command
   arguments and preventing preset commands from adding Bubblewrap mounts.
 - Normalize dot-only agent names to the default state bucket consistently.

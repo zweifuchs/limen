@@ -733,7 +733,9 @@ resolved paths and asks for confirmation. Sensitive locations such as `/`,
 `~`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.kube`, Limen
 config/state/data directories, legacy Limen state, preset, tool, and SSH
 directories under `~/.agents`, `/etc`, and `/usr/local/bin` are marked dangerous
-and require typing `allow`.
+and require typing `allow`. Directory grants containing a sensitive location
+(for example `ro ~/.config` or a parent of HOME) require the same approval.
+Ordinary HOME subdirectories such as `~/notes` still use ordinary approval.
 
 Project config and project presets also require typing `allow` for settings
 that can broaden access: `home read/write`, `profile local/external`,
