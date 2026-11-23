@@ -14,6 +14,7 @@ examples/presets/
 | Preset | Profile | Pattern | Use When |
 |---|---|---|---|
 | `codex` | external | `persist` | Isolated agent state |
+| `claude` | external | native binary + writable config | Claude Code with shared skills |
 | `local-dev` | local | multi `rw` | Local agent needs HOME access |
 | `locked-review` | locked | read-only project | Code review without writes |
 | `shared-skills` | local | `ro` shared dir | Multiple harnesses share skills |
@@ -25,6 +26,19 @@ Copy one into your active limen preset directory:
 mkdir -p "${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}/presets"
 cp examples/presets/codex "${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}/presets/codex"
 ```
+
+The Codex and Claude presets use `host-root system`. If your
+`/etc/resolv.conf` links into `/run`, add a `ro-file` directive for its
+existing target to the installed preset so DNS works inside the sandbox.
+Find the target with `realpath /etc/resolv.conf`.
+
+For Claude Code's native installation, use `examples/presets/claude` and
+replace `/home/user` in its `CLAUDE_CONFIG_DIR` line with your absolute HOME.
+The preset shares `~/.claude` with the host, keeps the native installation
+read-only, and disables background binary updates inside Limen. Run
+`claude update` outside Limen when needed. See
+[the shared-skills setup](skills/#share-skills-with-claude-code) before launching
+`limen -p claude`.
 
 ## Limen Project Setup Skill
 

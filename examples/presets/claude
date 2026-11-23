@@ -1,0 +1,27 @@
+# Global Claude Code preset for the native ~/.local/bin installation.
+# Replace /home/user below with your absolute HOME before installing as
+# ~/.config/limen/presets/claude. env values are literal, not shell-expanded.
+
+profile external
+home hidden
+host-root system
+agent claude
+
+# The launcher is a symlink into ~/.local/share/claude/versions.
+ro ~/.local/bin
+ro ~/.local/share/claude
+path ~/.local/bin
+env DISABLE_AUTOUPDATER=1
+
+# Keep settings, credentials and sessions writable across sandbox launches.
+# Setting CLAUDE_CONFIG_DIR also moves .claude.json inside this directory;
+# a single rw-file bind would prevent Claude's atomic config replacements.
+rw ~/.claude
+env CLAUDE_CONFIG_DIR=/home/user/.claude
+
+# Link shared skills into ~/.claude/skills (see examples/skills/README.md).
+# Also add ro directives for any external targets of symlinks inside skills.
+ro ~/.agents/skills
+
+---
+claude

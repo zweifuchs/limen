@@ -3,6 +3,10 @@
 # Install as:
 #   cp examples/presets/codex ~/.config/limen/presets/codex
 
+profile external
+home hidden
+host-root system
+
 # Keep Codex state isolated under limen's per-agent state directory.
 persist .codex
 

@@ -23,7 +23,13 @@ example:
 ```sh
 limen -p codex -- codex --dangerously-bypass-approvals-and-sandbox
 limen -p pi -- pi
+limen -p claude
 ```
+
+For Claude Code, install and customize the
+[`claude` example preset](examples/presets/claude) first. It exposes the native
+installation, keeps Claude's configuration writable with HOME hidden, and
+supports [the shared skills library](examples/skills/#share-skills-with-claude-code).
 
 Here, Codex runs without its own approval prompts or sandbox, but it still
 cannot write outside the project and other paths deliberately made writable by
@@ -532,6 +538,12 @@ writable binds:
 ```sh
 limen --profile local -b ~/wiki ~/tmp -- my-local-agent
 ```
+
+For an agent that can use both local and hosted models, give each mode its
+own preset. Configure the local launcher to select only local providers.
+Limen chooses permissions when it starts the process. Switching providers
+in a running session keeps that process's file access. The Codex and Claude
+example presets use `home hidden` and `host-root system` for hosted models.
 
 `locked` hides the real home directory and makes the project read-only unless
 you override it:

@@ -53,6 +53,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
   `xdg-dbus-proxy`, PipeWire/PulseAudio sockets, or individual
   runtime-directory sockets. `desktop` bundles the low-risk services and skips
   missing ones, so it can live in the global config.
+- A Claude Code native-install preset and shared-skills setup instructions,
+  including persistent configuration and explicit symlink-target access.
 - `--dev-bind PATH` and `dev-bind PATH` expose individual existing devices
   under `/dev` after its isolated mount, with strict path validation,
   dangerous project-policy approval, and dry-run access/provenance reporting.
