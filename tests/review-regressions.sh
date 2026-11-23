@@ -54,6 +54,22 @@ output="$(run -n -p command printf hello)"
 contains "$output" 'printf hello' 'bare command overrides preset command'
 ok 'config directives and preset defaults preserve the CLI command boundary'
 
+printf -- '---\nsh\n-c\nexit 7\n' > "$fixture/project/.limen/presets/shadow"
+printf -- '---\ntrue\n' > "$fixture/config/presets/shadow"
+reject -n -p shadow
+contains "$rejection" "default command: sh -c exit\\ 7" 'project preset command is shown'
+contains "$rejection" "overrides user preset: $fixture/config/presets/shadow" 'project preset shadowing is shown'
+contains "$rejection" '.limen binds were not accepted' 'project preset command requires approval'
+output="$(run --yes-project-config -n -p shadow 2>&1)"
+contains "$output" 'sh -c exit\ 7' 'approved project preset command runs'
+rm "$fixture/config/presets/shadow"
+reject -n -p shadow
+contains "$rejection" '.limen binds were not accepted' 'command-only project preset requires approval'
+output="$(run -n -p shadow -- true 2>&1 </dev/null)"
+contains "$output" 'Command:' 'CLI command replaces unapproved project preset command'
+rm "$fixture/project/.limen/presets/shadow"
+ok 'project preset commands and user-preset shadowing require visible approval'
+
 mkdir -m 700 "$fixture/runtime"
 printf secret > "$fixture/runtime/secret"
 for directive in desktop notify audio 'runtime-socket bus' 'runtime-dir host'; do
@@ -72,6 +88,75 @@ for name in ../x /abs a/../b ./x missing; do
   contains "$rejection" 'runtime-socket' "invalid runtime socket $name"
 done
 ok 'runtime socket grants require dangerous project approval and safe names'
+
+printf 'runtime-dir host\naudio\n' > "$fixture/project/.limen/config"
+reject -n -- true
+contains "$rejection" 'Previous behavior: all session sockets become usable' 'runtime-dir host is explained'
+contains "$rejection" 'microphone recording' 'audio is explained'
+if command -v python3 >/dev/null 2>&1; then
+  cat > "$fixture/pty-answer.py" <<'PY'
+import os, pty, select, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+out, sent = b"", False
+while select.select([fd], [], [], 20)[0]:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    if not data:
+        break
+    out += data
+    if not sent and b"to continue" in out:
+        os.write(fd, sys.argv[1].encode() + b"\n")
+        sent = True
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+  answer() {
+    env -u AGENT_NAME -u AGENT_PROFILE -u NET -u PROJECT \
+      HOME="$fixture/home" LIMEN_CONFIG_HOME="$fixture/config" \
+      LIMEN_STATE_HOME="$fixture/state" LIMEN_DATA_HOME="$fixture/data" \
+      python3 -I "$fixture/pty-answer.py" "$1" "$LIMEN" -C "$fixture/project" "${@:2}" >/dev/null 2>&1
+  }
+  printf 'env TOKEN=one\n' > "$fixture/project/.limen/config"
+  answer nope -n -- true && fail 'wrong approval answer accepted'
+  answer allow -n -- true || fail 'interactive dry-run approval'
+  reject -n -- true
+  [[ ! -e "$fixture/state/.approvals" ]] || fail 'dry run or refusal stored an approval'
+  if bwrap --ro-bind / / --unshare-pid -- /bin/true 2>/dev/null; then
+    answer allow --yes-project-config --no-net -- true || fail 'interactive dangerous approval in yes mode'
+    [[ ! -e "$fixture/state/.approvals" ]] || fail 'yes mode stored an approval'
+    answer allow --no-net -- true || fail 'interactive approval run'
+    [[ -d "$fixture/state/.approvals" ]] || fail 'approval was not remembered'
+    output="$(run --no-net -- true 2>&1 </dev/null)" || fail 'remembered approval not reused'
+    contains "$output" 'unchanged since approval' 'remembered approval is reported'
+    mkdir -p "$fixture/home/.ssh"
+    # Identical preset contents must still produce distinct approvals.
+    printf 'profile local\n' > "$fixture/config/presets/pi"
+    cp "$fixture/config/presets/pi" "$fixture/config/presets/claude"
+    answer allow -p pi --no-net -- true || fail 'could not approve pi preset'
+    output="$(run -p pi --no-net -- true 2>&1 </dev/null)" || fail 'pi approval not reused'
+    contains "$output" 'unchanged since approval' 'pi approval is remembered'
+    reject -p claude --no-net -- true
+    contains "$rejection" 'dangerous .limen settings were not accepted' 'another preset needs its own approval'
+    for changed in '--profile external' '--home hidden' '--host-root system' '--agent other' '--audio'; do
+      read -r -a options <<< "$changed"
+      reject -p pi --no-net "${options[@]}" -- true
+      contains "$rejection" 'dangerous .limen settings were not accepted' "changed permission context: $changed"
+    done
+    printf 'ro %s\n' "$fixture/reference" >> "$fixture/config/presets/pi"
+    reject -p pi --no-net -- true
+    contains "$rejection" 'dangerous .limen settings were not accepted' 'additional preset grant needs new approval'
+    rm "$fixture/config/presets/pi" "$fixture/config/presets/claude"
+    printf 'env TOKEN=two\n' > "$fixture/project/.limen/config"
+    reject --no-net -- true
+    contains "$rejection" 'dangerous .limen settings were not accepted' 'changed redacted env value needs new approval'
+  fi
+  rm -rf -- "$fixture/state/.approvals"
+fi
+rm "$fixture/project/.limen/config"
+ok 'project approvals explain settings and are remembered until the reviewed content changes'
 
 for name in . .. ... .... .....; do
   output="$(run -n --agent "$name" -- true)"

@@ -272,6 +272,10 @@ Options:
       an interactive prompt.
       This also accepts non-dangerous .limen binds.
 
+      Interactive approvals are remembered in LIMEN_STATE_HOME/.approvals
+      for the selected preset, agent, sandbox permissions and reviewed file.
+      Changes to that context require fresh approval. Delete that directory to review all projects again.
+
   -n, --dry-run
       Print a readable sandbox plan and exit without running it.
       Shows permission sources, PATH precedence, mount order, and overlapping
@@ -554,13 +558,13 @@ is_dangerous_project_bind() {
 }
 
 tty_red() {
-  if [[ -t 2 ]]; then
+  if [[ -t 2 && "${RENDER_PLAIN:-0}" != "1" ]]; then
     printf '\033[1;31m'
   fi
 }
 
 tty_reset() {
-  if [[ -t 2 ]]; then
+  if [[ -t 2 && "${RENDER_PLAIN:-0}" != "1" ]]; then
     printf '\033[0m'
   fi
 }
@@ -1233,7 +1237,9 @@ print_resolved_project_bind_source() {
 print_project_config_binds() {
   local i
 
-  printf '.limen found in %s\n\n' "$PROJECT_CONFIG_DIR" >&2
+  if [[ "$PROJECT_CHECK_HEADER_PRINTED" != "1" ]]; then
+    printf '.limen found in %s\n\n' "$PROJECT_CONFIG_DIR" >&2
+  fi
 
   if [[ -n "$PROJECT_CONFIG_SSH_DIR" ]]; then
     printf 'SSH directory:\n' >&2
@@ -1444,7 +1450,10 @@ parse_limen_file() {
 }
 
 check_project_config_binds() {
+  local source_file="$1"
+  shift
   local args_ref=("$@")
+  local plain_text approval_file confirmed=0
   local i=0
   local path
   local dangerous
@@ -1464,6 +1473,7 @@ check_project_config_binds() {
   PROJECT_CONFIG_RW_FILE_DANGEROUS=()
   PROJECT_CONFIG_SSH_DIR=""
   PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
+  PROJECT_CHECK_HEADER_PRINTED=0
 
   while [[ "$i" -lt "${#args_ref[@]}" ]]; do
     mode="${args_ref[$i]}"
@@ -1569,18 +1579,24 @@ check_project_config_binds() {
   done
 
   [[ "${#policy_settings[@]}" -gt 0 || -n "$PROJECT_CONFIG_SSH_DIR" ||
+    "${#PROJECT_CHECK_CMD[@]}" -gt 0 || -n "$PROJECT_CHECK_SHADOWS" ||
     "${#PROJECT_CONFIG_RO_BINDS[@]}" -gt 0 ||
     "${#PROJECT_CONFIG_RW_BINDS[@]}" -gt 0 ||
     "${#PROJECT_CONFIG_RO_FILES[@]}" -gt 0 ||
     "${#PROJECT_CONFIG_RW_FILES[@]}" -gt 0 ]] || return 0
 
-  print_project_config_binds
-
-  if [[ "${#policy_settings[@]}" -gt 0 ]]; then
-    printf 'Access-expanding settings (DANGEROUS):\n' >&2
-    printf '  %s\n' "${policy_settings[@]}" >&2
-    printf '\n' >&2
+  PROJECT_POLICY_SETTINGS=("${policy_settings[@]}")
+  plain_text="$(RENDER_PLAIN=1 render_project_approval 2>&1)"
+  approval_file="$LIMEN_STATE_HOME/.approvals/$(project_approval_key "$source_file" "$plain_text" "${args_ref[@]}")"
+  if [[ ! -L "${approval_file%/*}" && -f "$approval_file" && ! -L "$approval_file" ]]; then
+    printf '%s: using approved .limen settings: %s (unchanged since approval; preset %s, agent %s)\n' \
+      "$PROGRAM" "$source_file" "${PRESET_NAME:-(none)}" "$AGENT_NAME" >&2
+    return 0
   fi
+
+  printf 'Project approval for preset %s, agent %s (profile %s, HOME %s, host root %s)\n' \
+    "${PRESET_NAME:-(none)}" "$AGENT_NAME" "$PROFILE" "$HOME_MODE" "$HOST_ROOT_MODE" >&2
+  render_project_approval
 
   if [[ "$has_dangerous" == "1" ]]; then
     if [[ "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
@@ -1589,12 +1605,116 @@ check_project_config_binds() {
       tty_reset >&2
       confirm_from_tty 'Type "allow" to continue, or Ctrl-C to abort.' 'allow' \
         || die "dangerous .limen settings were not accepted"
+      confirmed=1
     fi
   elif [[ "$PROJECT_CONFIG_MODE" != "yes" && "$PROJECT_CONFIG_MODE" != "dangerous" ]]; then
     confirm_from_tty 'Press Enter to continue, or Ctrl-C to abort.' \
       || die ".limen binds were not accepted"
+    confirmed=1
   fi
 
+  if [[ "$confirmed" == "1" ]]; then
+    remember_project_approval "$approval_file" "$source_file"
+  fi
+}
+
+render_project_approval() {
+  local i
+  PROJECT_CHECK_HEADER_PRINTED=0
+  if [[ "${#PROJECT_CHECK_CMD[@]}" -gt 0 || -n "$PROJECT_CHECK_SHADOWS" ]]; then
+    printf '.limen found in %s\n\n' "$PROJECT_CONFIG_DIR" >&2
+    PROJECT_CHECK_HEADER_PRINTED=1
+    printf 'Project preset: %s\n' "$PRESET_FILE" >&2
+    if [[ -n "$PROJECT_CHECK_SHADOWS" ]]; then
+      printf '  overrides user preset: %s\n' "$PROJECT_CHECK_SHADOWS" >&2
+    fi
+    if [[ "${#PROJECT_CHECK_CMD[@]}" -gt 0 ]]; then
+      printf '  default command: ' >&2
+      print_shell_command "${PROJECT_CHECK_CMD[@]}" >&2
+    fi
+    printf '\n' >&2
+  fi
+
+  print_project_config_binds
+
+  if [[ "${#PROJECT_POLICY_SETTINGS[@]}" -gt 0 ]]; then
+    printf 'Access-expanding settings (DANGEROUS):\n' >&2
+    for i in "${!PROJECT_POLICY_SETTINGS[@]}"; do
+      printf '  %s\n      %s\n' "${PROJECT_POLICY_SETTINGS[$i]}" \
+        "$(project_policy_explanation "${PROJECT_POLICY_SETTINGS[$i]}")" >&2
+    done
+    printf '\n' >&2
+  fi
+}
+
+project_policy_explanation() {
+  case "$1" in
+    "home read"|"profile local") printf 'The real HOME becomes readable, including credentials, keys, and browser data.' ;;
+    "home write") printf 'The real HOME becomes writable: shell startup files and autostart entries allow persistent host changes.' ;;
+    "profile external") printf 'Replaces a stricter configured profile; the project becomes writable.' ;;
+    "cwd write") printf 'The project directory becomes writable.' ;;
+    "host-root read"|"host-root system") printf 'Host system files become readable again after a stricter host-root setting.' ;;
+    "agent-tools read") printf 'Shared agent tools are mounted and placed on PATH.' ;;
+    "agent-tools write") printf 'Shared agent tools become writable; changes affect every agent that uses them.' ;;
+    agent-tools-dir\ *) printf 'Uses another directory as shared tools and places its bin directory on PATH.' ;;
+    agent\ *) printf "Uses that agent's state bucket, including its logins and history." ;;
+    "net") printf 'Enables network access.' ;;
+    "real-ssh") printf 'Your real ~/.ssh becomes readable, including private keys.' ;;
+    path\ *) printf 'Prepends a directory to PATH; it can replace any command, including the one Limen launches.' ;;
+    env\ *|unset-env\ *) printf 'Changes the environment of every command in the sandbox.' ;;
+    dev-bind\ *) printf 'Grants direct read-write device access.' ;;
+    "runtime-dir host") printf 'Previous behavior: all session sockets become usable. The sandbox can start host processes through systemd (D-Bus), compositor or terminal IPC, and containers; Docker is root-equivalent.' ;;
+    "runtime-socket bus") printf 'The unfiltered session bus can start host processes through systemd.' ;;
+    runtime-socket\ podman*|runtime-socket\ docker*|runtime-socket\ containers*|runtime-socket\ libpod*)
+      printf 'A container engine can start containers that mount HOME.' ;;
+    runtime-socket\ wayland*) printf 'Can open windows and use the clipboard while focused.' ;;
+    runtime-socket\ *) printf 'The service behind this socket runs outside the sandbox and can act with your permissions.' ;;
+    "desktop") printf 'Wayland windows, desktop notifications, and audio, including microphone recording.' ;;
+    "notify") printf 'Desktop notifications through a filtered D-Bus proxy.' ;;
+    "audio") printf 'Audio playback and microphone recording.' ;;
+    *) printf 'Broadens sandbox access.' ;;
+  esac
+}
+
+project_approval_key() {
+  local file="$1" text="$2" group path
+  shift 2
+  # Length-prefix each variable-sized group so an argument can never stand in
+  # for a field boundary. Hash secret env values without displaying them.
+  {
+    printf '%s\0' limen-approval-v2 "$file" "$text" "$#" "$@" \
+      "$PRESET_NAME" "$PRESET_SOURCE" "$PRESET_FILE" "$PROJECT_CHECK_SHADOWS" \
+      "$AGENT_NAME" "${CMD[0]}" "$PROFILE" "$HOME_MODE" "$HOST_ROOT_MODE" \
+      "$REAL_HOME" "$PROJECT" "$PROJECT_CONFIG_ROOT" "$FIND_CONFIG" "$CWD_MODE" "$CWD_ALIAS" \
+      "$NET_MODE" "$RUNTIME_MODE" "$RUNTIME_DIR" "$DESKTOP" "$AUDIO" "$NOTIFY" \
+      "${WAYLAND_DISPLAY:-}" "${DBUS_SESSION_BUS_ADDRESS:-}" \
+      "$REAL_SSH" "$SSH_DIR" "$AGENT_STATE" "$AGENT_TOOLS_MODE" "$AGENT_TOOLS_DIR"
+    for group in PRESET_CMD ENV_NAMES ENV_VALUES ENV_ACTIONS PERSIST_PATHS RUNTIME_SOCKETS; do
+      local -n values="$group"
+      printf '%s\0' "${#values[@]}" "${values[@]}"
+    done
+    for group in EXTRA_BINDS EXTRA_RO_BINDS EXTRA_RW_FILES EXTRA_RO_FILES EXTRA_HIDDEN_DIRS EXTRA_DEVICES PATH_INPUTS; do
+      local -n paths="$group"
+      printf '%s\0' "${#paths[@]}"
+      for path in "${paths[@]}"; do
+        printf '%s\0' "$path" "$(realpath_m "$path")"
+      done
+    done
+    cat -- "$file"
+  } | sha256sum | cut -d ' ' -f 1
+}
+
+remember_project_approval() {
+  local file="$1" source="$2" dir
+  [[ "$DRY_RUN" != "1" && "$PROJECT_CONFIG_MODE" == "prompt" ]] || return 0
+  dir="${file%/*}"
+  # Agent names never start with a dot, so no state bucket maps to this path.
+  if [[ -L "$LIMEN_STATE_HOME" || -L "$dir" ]]; then
+    printf '%s: warning: not remembering approval; symlinked approval store: %s\n' "$PROGRAM" "$dir" >&2
+    return 0
+  fi
+  (umask 077; set -o noclobber; mkdir -p -- "$dir" && printf '%s\n' "$source" > "$file") || \
+    printf '%s: warning: could not remember approval in %s\n' "$PROGRAM" "$dir" >&2
 }
 
 load_preset() {
@@ -1770,14 +1890,10 @@ expand_config_inputs() {
 
   if [[ -n "$PROJECT_CONFIG_FILE" ]]; then
     parse_limen_file "$PROJECT_CONFIG_FILE" "project config" 0 PROJECT_CONFIG_ARGS EMPTY_CMD "$PROJECT_CONFIG_ROOT"
-    check_project_config_binds "${PROJECT_CONFIG_ARGS[@]}"
   fi
 
   if [[ "$SAW_PRESET" == "1" ]]; then
     load_preset "$PRESET_NAME"
-    if [[ "$PRESET_SOURCE" == "project" ]]; then
-      check_project_config_binds "${PRESET_ARGS[@]}"
-    fi
   fi
 
   expanded_args=("${GLOBAL_CONFIG_ARGS[@]}" "${PROJECT_CONFIG_ARGS[@]}" "${PRESET_ARGS[@]}" "${USER_WRAPPER_ARGS[@]}")
@@ -1903,12 +2019,16 @@ PROJECT_CONFIG_SSH_DIR=""
 PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
 PROJECT_CONFIG_FILE=""
 PROJECT_PRESET_DIR=""
+PROJECT_CHECK_CMD=()
+PROJECT_CHECK_SHADOWS=""
 RUNTIME_MODE="private"
 RUNTIME_SOCKETS=()
 RUNTIME_SOCKET_ORIGINS=()
 NOTIFY=0
 AUDIO=0
 DESKTOP=0
+PROJECT_POLICY_SETTINGS=()
+PROJECT_CHECK_HEADER_PRINTED=0
 DRY_RUN=0
 
 ORIGINAL_ARGV=("$@")
@@ -2483,6 +2603,23 @@ fi
 SSH_DIR="$(realpath_m "$SSH_DIR")"
 if [[ "$SSH_DIR" == "/" ]]; then
   die "refusing to use / as SSH directory"
+fi
+
+# The approval belongs to the selected agent and its resolved policy. Collect
+# it before prompting about missing directories or preparing any host paths.
+if [[ -n "$PROJECT_CONFIG_FILE" ]]; then
+  check_project_config_binds "$PROJECT_CONFIG_FILE" "${PROJECT_CONFIG_ARGS[@]}"
+fi
+if [[ "$PRESET_SOURCE" == "project" ]]; then
+  # A project preset's command and its shadowing of a same-named user
+  # preset are not access settings, but they still need visible approval.
+  if [[ "$USER_HAS_COMMAND" == "0" ]]; then
+    PROJECT_CHECK_CMD=("${PRESET_CMD[@]}")
+  fi
+  if [[ -f "$PRESET_DIR/$PRESET_NAME" ]]; then
+    PROJECT_CHECK_SHADOWS="$PRESET_DIR/$PRESET_NAME"
+  fi
+  check_project_config_binds "$PRESET_FILE" "${PRESET_ARGS[@]}"
 fi
 
 NET_ARGS=()

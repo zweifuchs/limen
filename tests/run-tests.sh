@@ -511,7 +511,7 @@ rm "$find_root/src/.limen"
 mkdir -p "$find_root/src/.limen/presets"
 printf 'net off\n---\nsh\n' > "$find_root/src/.limen/presets/find-nearest"
 printf '%s\n' '---' 'bash' > "$find_root/.limen/presets/find-parent-only"
-find_presets_only="$(run_limen -n -f -C "$find_cwd" -p find-nearest 2>&1)"
+find_presets_only="$(run_limen --yes-project-config -n -f -C "$find_cwd" -p find-nearest 2>&1)"
 assert_contains "$find_presets_only" "project $find_root/src/.limen/presets/find-nearest" "presets-only setup selected"
 if find_no_fallback="$(run_limen -n -f -C "$find_cwd" -p find-parent-only 2>&1)"; then
   fail "missing preset does not search further ancestors"

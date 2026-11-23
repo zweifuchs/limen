@@ -879,6 +879,11 @@ and require typing `allow`. Directory grants containing a sensitive location
 (for example `ro ~/.config` or a parent of HOME) require the same approval.
 Ordinary HOME subdirectories such as `~/notes` still use ordinary approval.
 
+A project preset's default command also needs ordinary approval, and the prompt
+shows it. When a project preset overrides a user preset with the same name, the
+prompt names the user preset it replaces. A command after `--` replaces the
+preset command, so only the override notice is shown then.
+
 Project config and project presets also require typing `allow` for settings
 that can broaden access: `home read/write`, `profile local/external`,
 `cwd write`, `host-root read/system`, `net on`, `real-ssh`, `agent-tools read/write`,
@@ -893,6 +898,26 @@ does not approve these settings; use `--allow-dangerous-project-config` to
 accept them non-interactively. Restrictive settings and `persist` do not by
 themselves trigger a prompt. Global config, user presets, and explicit CLI
 settings are trusted and do not require project-config approval.
+
+The prompt explains each access-expanding setting in one line, for example that
+`audio` includes microphone recording or that `runtime-dir host` lets the
+sandbox start host processes. An interactive approval is remembered, so later
+runs, including runs without a terminal, start with a one-line notice instead of
+a prompt. The approval covers the file's exact bytes, the parsed directives
+(including redacted `env` values), the resolved paths shown in the prompt, and
+a project preset's command. Limen also binds approval to the selected preset,
+agent, executable, working directory and sandbox permissions. Approving a
+project for a local Pi run leaves the first Claude run subject to review.
+Changing HOME access, adding a mount, or retargeting a bind asks again.
+Approvals live in `~/.local/state/limen/.approvals` (under `LIMEN_STATE_HOME`).
+Delete that directory to review every project again. The first run after
+upgrading from unscoped approvals also asks for a fresh review.
+Dry runs, `--yes-project-config`, and `--allow-dangerous-project-config` never
+store an approval.
+
+This makes a review workflow practical: an agent can write or extend `.limen`
+with the [project setup skill](limen-project-setup/SKILL.md), and you confirm
+the explained result once at the next start.
 
 Useful flags:
 
@@ -914,7 +939,8 @@ Presets can be project-local or global:
 ~/.config/limen/presets/NAME
 ```
 
-Project presets take precedence over global presets with the same name. Presets
+Project presets take precedence over global presets with the same name; Limen
+shows that override in the project approval prompt. Presets
 use directive syntax. A line containing only `---` separates limen directives
 from the default command, which remains one argument per line.
 

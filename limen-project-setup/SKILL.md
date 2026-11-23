@@ -213,6 +213,11 @@ needed.
    - If dangerous project binds are intentionally configured, explain why and use
      `limen --allow-dangerous-project-config --dry-run` only after the user has
      agreed. Check the `Runtime directory` section for session-service grants.
+   - Tell the user that the next interactive start shows each access-expanding
+     setting with a one-line explanation and asks for confirmation. Limen
+     remembers approval for the selected preset, agent and sandbox permissions.
+     A different agent, edited file or changed grant requires fresh approval. Never approve on the
+     user's behalf, and never delete or write `LIMEN_STATE_HOME/.approvals`.
    - If `limen` is unavailable, validate with shell checks where possible and
      clearly state that the dry run was not performed.
 

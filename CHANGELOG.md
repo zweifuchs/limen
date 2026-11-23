@@ -38,9 +38,16 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Require dangerous-config approval for project config and project preset
   directives that broaden HOME, SSH, network, host-root, project, shared-tool,
   or agent-state access, including when no explicit binds are present.
+- Show project preset default commands and overrides of same-named user
+  presets in the project approval prompt, and require approval for them even
+  when the preset has no other directives.
 
 ### Added
 
+- Project approval prompts explain each access-expanding setting in one line,
+  and interactive approvals are remembered under `LIMEN_STATE_HOME/.approvals`
+  for each preset, agent and effective sandbox policy. Changes to the reviewed
+  file, directives, resolved paths or permissions require fresh approval.
 - `desktop`, `notify`, `audio`, and `runtime-socket NAME` directives and
   options grant Wayland, filtered desktop notifications through
   `xdg-dbus-proxy`, PipeWire/PulseAudio sockets, or individual
