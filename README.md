@@ -186,7 +186,48 @@ By default, `limen`:
 - stores per-command state under `~/.local/state/limen/<agent>`
 - isolates process IDs and `/proc` from host processes
 - replaces `/tmp` and `/var/tmp` with writable tmpfs scratch directories
+- replaces the user runtime directory (`/run/user/UID`) with an empty private
+  tmpfs, removes `DBUS_SESSION_BUS_ADDRESS`, and masks `/run/docker.sock`
 - keeps network access enabled unless `--no-net` is used
+
+## Runtime Directory And Desktop Services
+
+The user runtime directory holds sockets to services that run outside the
+sandbox. Reaching them bypasses the mount policy: the D-Bus session bus can ask
+systemd to start a transient unit as your user (`systemd-run --user`), and
+Podman or Docker sockets can start a container that mounts HOME. Membership in
+the `docker` group makes `/run/docker.sock` root-equivalent.
+
+Limen therefore hides the runtime directory behind an empty private tmpfs,
+removes `DBUS_SESSION_BUS_ADDRESS`, and masks `/run/docker.sock` by default.
+Grant only the services a command needs:
+
+| Directive / option | Grants |
+| --- | --- |
+| `desktop` / `--desktop` | The low-risk bundle: the Wayland socket from `WAYLAND_DISPLAY`, filtered notifications, and audio. Services that are missing are skipped. |
+| `notify` / `--notify` | Desktop notifications through `xdg-dbus-proxy`, filtered to `org.freedesktop.Notifications`. Other bus services, including systemd, stay unreachable. |
+| `audio` / `--audio` | PipeWire (`pipewire-0`) and PulseAudio (`pulse/native`) sockets, including microphone capture. |
+| `runtime-socket NAME` / `--runtime-socket NAME` | One existing socket or directory below `XDG_RUNTIME_DIR`, such as `wayland-1`. |
+| `runtime-dir host` / `--runtime-dir host` | Legacy behavior of Limen 0.1.0 and earlier: the whole host runtime directory, `DBUS_SESSION_BUS_ADDRESS`, and the docker socket stay available. |
+
+To keep GUI windows, notifications, and audio working everywhere, add one line
+to the trusted global config `~/.config/limen/config`:
+
+```text
+desktop
+```
+
+Without it, an interactive start prints a short hint when it hid a session bus.
+An explicit `runtime-dir private` silences that hint. Container engines,
+keyrings, compositor and terminal IPC sockets (such as niri or Alacritty, which
+can spawn host commands), and the unfiltered bus stay hidden even with
+`desktop`; grant one deliberately per preset when needed, for example
+`runtime-socket podman/podman.sock`.
+
+Granting `runtime-socket bus` exposes the unfiltered session bus and undoes the
+protection. With `--host-root system` or `none`, the runtime directory is not
+mounted; the grants above still work. Project config and project presets need
+dangerous approval for each of these settings.
 
 ## Requirements
 
@@ -277,8 +318,9 @@ The unreleased fixes from 2026-11-06 address the sandbox review findings:
 | Processes | A separate PID namespace prevents commands from seeing or signalling host processes through process IDs. |
 | Temporary directories | Projects and explicit file/directory grants under `/tmp` and `/var/tmp` remain accessible with their requested permissions. |
 
-Two policy limits remain: visible filesystem Unix sockets can reach host
-services even on read-only mounts and with `--no-net`, and a workspace alias
+Two policy limits remain: visible filesystem Unix sockets outside the private
+runtime directory can reach host services even on read-only mounts and with
+`--no-net` (see [Runtime Directory And Desktop Services](#runtime-directory-and-desktop-services)), and a workspace alias
 does not guarantee that the original project path is hidden. See
 [What Limen Does](#what-limen-does) and [Workspace Alias](#workspace-alias).
 
@@ -614,10 +656,13 @@ That mounts the real `~/.ssh` read-only. If its optional `config` file is absent
 the wrappers use `/dev/null` as an empty config. This mode does not prepare or
 modify the unused shared SSH directory.
 
-Limen does not clear an inherited `SSH_AUTH_SOCK`. With the default host-root
-mount, a reachable host SSH-agent socket may make identities loaded in that
-agent available even while the real `~/.ssh` is hidden. Unset the variable when
-that access is not wanted:
+Limen does not clear an inherited `SSH_AUTH_SOCK`. Agent sockets in the
+runtime directory (for example `/run/user/UID/ssh-agent.socket` or
+`keyring/ssh`) are hidden by default; grant one deliberately with
+`runtime-socket NAME`. A host SSH-agent socket elsewhere, for example under a
+visible path outside `/tmp`, may still make identities loaded in that agent
+available even while the real `~/.ssh` is hidden. Unset the variable when that
+access is not wanted:
 
 ```sh
 env -u SSH_AUTH_SOCK limen -- codex
@@ -837,7 +882,8 @@ Ordinary HOME subdirectories such as `~/notes` still use ordinary approval.
 Project config and project presets also require typing `allow` for settings
 that can broaden access: `home read/write`, `profile local/external`,
 `cwd write`, `host-root read/system`, `net on`, `real-ssh`, `agent-tools read/write`,
-`agent-tools-dir`, `agent`, all `dev-bind` device grants, all `path` additions,
+`agent-tools-dir`, `agent`, `runtime-dir host`, `desktop`, `notify`, `audio`, all
+`runtime-socket` grants, all `dev-bind` device grants, all `path` additions,
 and all `env`/`unset-env` changes. PATH additions are always dangerous because they
 can shadow commands, including the command Limen launches. Environment changes
 can alter executable and tool behavior. This includes selecting another agent's state

@@ -1,6 +1,6 @@
 ---
 name: limen-project-setup
-description: Analyze a project and create, audit, or update its project-local Limen setup. Use when asked to design, generate, revise, or validate .limen, .limen/config, .limen/presets, project-local presets with default commands, or a complete .limen/ directory, including deciding ro/rw/path/env/unset-env/hide/ro-file/rw-file/persist/profile/net/workspace/agent-tools directives and whether project-local SSH should be configured with ssh-dir .limen/ssh.
+description: Analyze a project and create, audit, or update its project-local Limen setup. Use when asked to design, generate, revise, or validate .limen, .limen/config, .limen/presets, project-local presets with default commands, or a complete .limen/ directory, including deciding ro/rw/path/env/unset-env/hide/ro-file/rw-file/persist/profile/net/workspace/agent-tools directives, desktop/notify/audio/runtime-socket session services, and whether project-local SSH should be configured with ssh-dir .limen/ssh.
 ---
 
 # Limen Project Setup
@@ -53,6 +53,9 @@ needed.
      or explicit `ssh-dir` candidates exist. List public keys, `config`, and
      `known_hosts` filenames when helpful. Never print, copy, inspect, or infer
      private key contents.
+   - Inventory session services without reading their data: list entry names
+     in `$XDG_RUNTIME_DIR` (normally `/run/user/UID`) and note `WAYLAND_DISPLAY`.
+     Limen hides this directory by default; see step 5.
    - Present the grouped visibility map before proposing final directives. The
      user has the last say on whether each candidate becomes `ro`, `rw`, `hide`,
      an SSH choice, or ignored.
@@ -122,7 +125,35 @@ needed.
    - Treat `--real-ssh` and `real-ssh` as high-sensitivity choices that require
      explicit user approval.
 
-5. Decide whether to write directly:
+5. Evaluate session services:
+   - Limen replaces the runtime directory with an empty private tmpfs, removes
+     `DBUS_SESSION_BUS_ADDRESS`, and masks `/run/docker.sock`. Commands that need
+     a desktop or container service fail inside the sandbox until it is granted.
+   - Grant only what the project demonstrably uses. Detect needs from files, not
+     guesses:
+
+     | Evidence in the project | Suggestion | Consequence to state |
+     | --- | --- | --- |
+     | Headed Playwright/Puppeteer/Cypress/Selenium, Electron, Tauri, GTK/Qt apps, dev servers that open a browser | `desktop` (or only `runtime-socket <WAYLAND_DISPLAY>`) | Can open windows; `desktop` also includes notifications and audio with microphone. Headless tests need nothing. |
+     | Audio libraries or tools (PortAudio, `sounddevice`, `pyaudio`, PipeWire/Pulse/ALSA clients, speech or voice features) | `audio` | Playback and microphone recording. |
+     | Scripts or agents that send `notify-send` or desktop notifications | `notify` | Notifications only, through a filtered D-Bus proxy. |
+     | `compose.yaml`, `docker-compose.yml`, Testcontainers, Makefile/scripts calling `podman` | Prefer running container steps outside Limen; otherwise `runtime-socket podman/podman.sock` for rootless Podman | Containers can mount HOME; this bypasses the sandbox. |
+     | Scripts calling rootful `docker` | Prefer running them outside Limen; only `runtime-dir host` works | Docker group access is root-equivalent; legacy mode also exposes systemd, compositor, and terminal IPC. |
+     | Keyring use (`keyring`, libsecret, Git or `gh` credential helpers) | A token in a dedicated env file or tool config instead | Keyring sockets expose every stored secret. |
+
+   - Prefer `desktop` in the user's global config (`~/.config/limen/config`)
+     when the user wants it everywhere; put it in project config only for a
+     project-specific need.
+   - Never suggest `runtime-socket` for the session bus (`bus`), systemd,
+     compositor IPC (niri, sway, Hyprland), terminal IPC (Alacritty, kitty),
+     `at-spi`, kwallet/keyring, `gnupg`, or the document portal (`doc`). These
+     can start host processes, inject input, or expose secrets. Suggest
+     `runtime-dir host` (legacy behavior) only when the user explicitly accepts
+     losing this protection.
+   - For every proposed session-service directive, write its consequence in one
+     sentence in the "Why" list so the user can approve it knowingly.
+
+6. Decide whether to write directly:
    - If the user asks to set up or create Limen config, write the minimal
      unambiguous `.limen` files directly.
    - Use `limen init` when the expanded layout is wanted and the command is
@@ -134,13 +165,14 @@ needed.
    - For ambiguous items, present a short proposed config and explain each
      `ro`, `rw`, `path`, `env`, `unset-env`, `hide`,
      `ro-file`, `rw-file`, `persist`, `profile`, `cwd`, `home`, `net`,
-     `workspace`, `agent-tools`, and `ssh-dir` directive.
+     `workspace`, `agent-tools`, `ssh-dir`, `desktop`, `notify`, `audio`,
+     `runtime-socket`, and `runtime-dir` directive.
    - Do not write ambiguous external symlink targets, nested Limen references,
      or SSH choices until the user has selected `ro`, `rw`, `hide`, SSH mode, or
      ignore.
    - Mark uncertain items as questions instead of guessing.
 
-6. Write using Limen directive syntax:
+7. Write using Limen directive syntax:
    - Keep comments short and useful.
    - Do not use removed argv-style preset syntax.
    - Missing `ro` and `rw` source directories no longer hard-fail: Limen warns
@@ -167,7 +199,7 @@ needed.
      `.limen` comments and directives unless changing them is necessary for the
      requested setup.
 
-7. Validate:
+8. Validate:
    - Run `limen --yes-project-config --dry-run -- true` or the repo-local
      equivalent from the project when available. For preset work, include
      `-p NAME`; if the preset has a default command, `limen -p NAME --dry-run`
@@ -180,7 +212,7 @@ needed.
      directories automatically; mention that side effect when it occurs.
    - If dangerous project binds are intentionally configured, explain why and use
      `limen --allow-dangerous-project-config --dry-run` only after the user has
-     agreed.
+     agreed. Check the `Runtime directory` section for session-service grants.
    - If `limen` is unavailable, validate with shell checks where possible and
      clearly state that the dry run was not performed.
 
@@ -196,6 +228,9 @@ External symlink targets:
 
 Nested Limen references:
 - file:line directive target: suggested ro|rw|hide|ro-file|rw-file|ignore, reason
+
+Session services:
+- detected need: evidence file -> suggested desktop|notify|audio|runtime-socket NAME|none
 
 SSH availability:
 - shared agent SSH: present|missing, visible identities/files
@@ -231,7 +266,7 @@ Use only current directive syntax in config and preset files:
 profile external|local|locked
 cwd read|write
 home hidden|read|write
-host-root read|none
+host-root read|system|none
 agent NAME
 agent-tools read|write|none
 agent-tools-dir DIR
@@ -240,6 +275,10 @@ workspace
 cwd-alias PATH
 real-ssh
 no-host-root
+runtime-dir private|host
+desktop
+notify
+audio
 
 ro DIR
 rw DIR
@@ -251,6 +290,7 @@ ro-file FILE
 rw-file FILE
 persist HOME_RELATIVE_PATH
 ssh-dir DIR
+runtime-socket NAME
 ```
 
 ## Safety Rules

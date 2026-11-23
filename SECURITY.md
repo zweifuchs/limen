@@ -37,8 +37,16 @@ In particular:
 - network access is enabled unless `--no-net` is used;
 - filesystem Unix sockets on visible mounts remain usable, including on
   read-only mounts and with `--no-net`. Their services may perform host actions
-  beyond the sandbox's direct file access. `--host-root system` omits host
-  `/run`; explicitly exposed directories can still contain sockets;
+  beyond the sandbox's direct file access. The user runtime directory is
+  replaced by an empty private tmpfs and `/run/docker.sock` is masked by
+  default, because the D-Bus session bus can start unsandboxed processes
+  through systemd and container sockets can mount HOME. `notify`, `audio`,
+  `runtime-socket`, and `runtime-dir host` deliberately re-expose services.
+  Other sockets under the host root, such as system services in `/run`, stay
+  visible; `--host-root system` omits host `/run`; explicitly exposed
+  directories can still contain sockets;
+- abstract Unix sockets belong to the network namespace, so they remain
+  reachable unless `--no-net` is used;
 - the caller's environment is inherited, so credentials stored in environment
   variables remain visible unless they are removed before starting Limen; and
 - explicitly writable binds, agent state, shared tools, and selected SSH

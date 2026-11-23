@@ -54,6 +54,25 @@ output="$(run -n -p command printf hello)"
 contains "$output" 'printf hello' 'bare command overrides preset command'
 ok 'config directives and preset defaults preserve the CLI command boundary'
 
+mkdir -m 700 "$fixture/runtime"
+printf secret > "$fixture/runtime/secret"
+for directive in desktop notify audio 'runtime-socket bus' 'runtime-dir host'; do
+  printf '%s\n' "$directive" > "$fixture/project/.limen/config"
+  XDG_RUNTIME_DIR="$fixture/runtime" reject --yes-project-config -n -- true
+  contains "$rejection" 'dangerous .limen settings were not accepted' "$directive requires dangerous approval"
+done
+printf 'runtime-dir private\n' > "$fixture/project/.limen/config"
+XDG_RUNTIME_DIR="$fixture/runtime" run --yes-project-config -n -- true >/dev/null 2>&1
+printf 'ro %s\n' "$fixture/runtime" > "$fixture/project/.limen/config"
+XDG_RUNTIME_DIR="$fixture/runtime" reject --yes-project-config -n -- true
+contains "$rejection" 'dangerous .limen settings were not accepted' 'runtime directory bind requires dangerous approval'
+rm "$fixture/project/.limen/config"
+for name in ../x /abs a/../b ./x missing; do
+  XDG_RUNTIME_DIR="$fixture/runtime" reject -n --runtime-socket "$name" -- true
+  contains "$rejection" 'runtime-socket' "invalid runtime socket $name"
+done
+ok 'runtime socket grants require dangerous project approval and safe names'
+
 for name in . .. ... .... .....; do
   output="$(run -n --agent "$name" -- true)"
   contains "$output" "$fixture/state/default ->" 'dot-only agent name'
@@ -224,6 +243,23 @@ HOOK
   run --ro /tmp -- /bin/sh -ec 'ssh -G example.invalid >/dev/null 2>&1'
   run --host-root system -- /bin/sh -ec 'test ! -e /run'
   ok 'scratch projects and explicit file grants work with read/write restrictions intact'
+
+  XDG_RUNTIME_DIR="$fixture/runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$fixture/runtime/bus" \
+    run -- /bin/sh -ec 'test ! -e "$1/secret"; test -z "${DBUS_SESSION_BUS_ADDRESS:-}"' sh "$fixture/runtime"
+  XDG_RUNTIME_DIR="$fixture/runtime" run --host-root system -- /bin/sh -ec 'test ! -e "$1/secret"' sh "$fixture/runtime"
+  XDG_RUNTIME_DIR="$fixture/runtime" DBUS_SESSION_BUS_ADDRESS=kept \
+    run --runtime-dir host -- /bin/sh -ec 'test -e "$1/secret"; test "$DBUS_SESSION_BUS_ADDRESS" = kept' sh "$fixture/runtime"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$fixture/runtime/granted"
+    XDG_RUNTIME_DIR="$fixture/runtime" run --runtime-socket granted -- \
+      /bin/sh -ec 'test -S "$1/granted"; test ! -e "$1/secret"' sh "$fixture/runtime"
+  fi
+  if [[ -S /run/docker.sock ]]; then
+    run -- /bin/sh -ec 'test -c /run/docker.sock'
+  fi
+  XDG_RUNTIME_DIR="$fixture/runtime" WAYLAND_DISPLAY=missing \
+    run --desktop -- /bin/sh -ec 'test ! -e "$1/secret"' sh "$fixture/runtime" 2>/dev/null
+  ok 'runtime directory is private by default and selected sockets can be granted'
 else
   ok 'command boundary runtime regressions skipped (Bubblewrap unavailable)'
 fi

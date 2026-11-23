@@ -9,6 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- Hide the user runtime directory behind an empty private tmpfs, remove
+  `DBUS_SESSION_BUS_ADDRESS`, and mask `/run/docker.sock` by default. The
+  session bus allowed starting unsandboxed processes through systemd, and
+  container sockets allowed mounting HOME. `runtime-dir host` restores the
+  previous behavior.
 - Isolate process IDs to prevent sandbox commands from signalling host processes.
 - Apply scratch mounts before project and explicit mounts, supporting projects
   and selected files under `/tmp` and `/var/tmp` with their requested permissions.
@@ -36,6 +41,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
+- `desktop`, `notify`, `audio`, and `runtime-socket NAME` directives and
+  options grant Wayland, filtered desktop notifications through
+  `xdg-dbus-proxy`, PipeWire/PulseAudio sockets, or individual
+  runtime-directory sockets. `desktop` bundles the low-risk services and skips
+  missing ones, so it can live in the global config.
 - `--dev-bind PATH` and `dev-bind PATH` expose individual existing devices
   under `/dev` after its isolated mount, with strict path validation,
   dangerous project-policy approval, and dry-run access/provenance reporting.

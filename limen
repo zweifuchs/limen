@@ -22,6 +22,8 @@ Default behavior:
   - ~/.local/share/limen/tools is mounted read-only and its bin dir is on PATH.
   - ~/.tools is mounted read-only when present, so Node/nodenv shims work.
   - Network is enabled by default.
+  - The user runtime directory (XDG_RUNTIME_DIR) is an empty private tmpfs,
+    DBUS_SESSION_BUS_ADDRESS is removed, and /run/docker.sock is masked.
 
 Commands:
   init
@@ -216,6 +218,37 @@ Options:
       Override shared agent SSH directory mounted as ~/.ssh.
       Default: ~/.local/share/limen/ssh
 
+  --runtime-dir MODE
+      Controls the user runtime directory, normally /run/user/UID.
+
+      Modes:
+        private  Replace it with an empty private tmpfs and remove
+                 DBUS_SESSION_BUS_ADDRESS. Also mask /run/docker.sock. Default.
+        host     Legacy behavior: leave the host runtime directory, D-Bus
+                 address, and docker socket available. Its sockets reach unsandboxed services:
+                 the D-Bus session bus can start host processes through
+                 systemd, and container sockets can mount HOME.
+
+  --runtime-socket NAME
+      Expose one existing socket or directory from the runtime directory,
+      for example wayland-1. NAME is relative to XDG_RUNTIME_DIR. May be
+      repeated. Grants whatever the service behind it allows.
+
+  --desktop
+      Grant the low-risk desktop services that exist: the Wayland socket
+      named by WAYLAND_DISPLAY, filtered notifications (as --notify), and
+      audio (as --audio, including microphone capture). Missing services
+      are skipped, so it suits ~/.config/limen/config. Containers, keyrings,
+      compositor and terminal IPC, and the unfiltered bus stay hidden.
+
+  --notify
+      Allow desktop notifications through xdg-dbus-proxy, filtered to
+      org.freedesktop.Notifications. Requires xdg-dbus-proxy.
+
+  --audio
+      Expose the PipeWire socket and PulseAudio socket (pulse/native).
+      This includes microphone capture.
+
   --net
       Enable network access.
 
@@ -354,6 +387,10 @@ Examples:
   $PROGRAM --no-net -- pi
       Start Pi without network.
 
+  $PROGRAM --desktop -- codex
+      Allow Wayland windows, notifications, and audio, but no other session
+      services.
+
   $PROGRAM --real-ssh -- codex
       Use the real ~/.ssh read-only for this run.
 
@@ -476,6 +513,8 @@ is_dangerous_project_bind() {
   local subtree_sensitive_paths=(
     "/etc"
     "/usr/local/bin"
+    "$RUNTIME_DIR"
+    "/run/docker.sock"
     "$REAL_HOME/.ssh"
     "$REAL_HOME/.gnupg"
     "$REAL_HOME/.aws"
@@ -688,7 +727,7 @@ collect_plan_mounts() {
         src="" dest="$1" mode="$op"
         shift
         ;;
-      --dir|--remount-ro)
+      --dir|--remount-ro|--perms)
         shift
         continue
         ;;
@@ -707,6 +746,11 @@ print_mount_plan() {
   PLAN_SOURCES=() PLAN_DESTS=() PLAN_MODES=() PLAN_ORIGINS=()
   collect_plan_mounts "${SETTING_ORIGINS[host-root]:-default host root}" root "${HOST_ROOT_BIND_ARGS[@]}"
   collect_plan_mounts "automatic scratch; explicit mounts follow" scratch --tmpfs /tmp --tmpfs /var/tmp
+  collect_plan_mounts "${SETTING_ORIGINS[runtime-dir]:-default private runtime directory}" runtime "${RUNTIME_ARGS[@]}"
+  if [[ "$NOTIFY_PROXY" == "1" ]]; then
+    collect_plan_mounts "${SETTING_ORIGINS[notify]:-notify}; filtered D-Bus proxy" notify \
+      --bind "(xdg-dbus-proxy: org.freedesktop.Notifications only)" "$RUNTIME_DIR/bus"
+  fi
   collect_plan_mounts "${SETTING_ORIGINS[home]:-$profile_origin}" home "${HOME_MOUNT_ARGS[@]}"
   collect_plan_mounts "automatic read-only setup root (--find-config)" setup "${SETUP_ROOT_BIND_ARGS[@]}"
   collect_plan_mounts "explicit project ancestor bind" ancestors "${PROJECT_ANCESTOR_BIND_ARGS[@]}"
@@ -835,6 +879,8 @@ print_dry_run() {
   fi
   printf '\n'
 
+  print_runtime_plan
+
   if [[ "${#HIDDEN_PATHS[@]}" -gt 0 ]]; then
     printf 'Hidden host paths:\n'
     printf '  %s\n' "${HIDDEN_PATHS[@]}"
@@ -874,6 +920,38 @@ print_dry_run() {
   printf '  /var/tmp\n'
   printf '\n'
   print_mount_plan
+}
+
+print_runtime_plan() {
+  local entry
+  printf 'Runtime directory (%s):\n' "$RUNTIME_DIR"
+  if [[ "$RUNTIME_PRIVATE" == "0" ]]; then
+    if [[ "$HOST_ROOT_MODE" == "read" ]]; then
+      printf '  host runtime directory visible read-only; its sockets remain usable [%s]\n' \
+        "${SETTING_ORIGINS[runtime-dir]:-runtime-dir}"
+    else
+      printf '  not mounted (host root: %s)\n' "$HOST_ROOT_MODE"
+    fi
+  else
+    if [[ "${#RUNTIME_ARGS[@]}" -gt 0 ]]; then
+      printf '  private empty tmpfs; host sockets are not reachable\n'
+    else
+      printf '  not mounted\n'
+    fi
+    printf '  DBUS_SESSION_BUS_ADDRESS: '
+    if [[ "$NOTIFY_PROXY" == "1" ]]; then
+      printf 'filtered proxy, org.freedesktop.Notifications only [%s]\n' "${SETTING_ORIGINS[notify]:-notify}"
+    else
+      printf 'removed\n'
+    fi
+  fi
+  for entry in "${MASKED_SOCKETS[@]}"; do
+    printf '  masked host socket: %s\n' "$entry"
+  done
+  for entry in "${RUNTIME_EXPOSED[@]}"; do
+    printf '  exposed socket: %s\n' "$entry"
+  done
+  printf '\n'
 }
 
 validate_state_path() {
@@ -1337,11 +1415,11 @@ parse_limen_file() {
         [[ -f "$resolved" ]] || die "$kind file bind source is not an available regular file: $resolved (from $file:$line_no)"
         out_args+=("--$mode" "$resolved")
         ;;
-      persist|profile|agent|cwd|home|host-root|agent-tools|cwd-alias)
+      persist|profile|agent|cwd|home|host-root|agent-tools|cwd-alias|runtime-dir|runtime-socket)
         [[ -n "$value" ]] || die "$kind entry requires a value at $file:$line_no: $line"
         out_args+=("--$mode" "$value")
         ;;
-      workspace|real-ssh|no-host-root)
+      workspace|real-ssh|no-host-root|notify|audio|desktop)
         [[ -z "$value" ]] || die "$kind entry does not take a value at $file:$line_no: $line"
         out_args+=("--$mode")
         ;;
@@ -1416,20 +1494,27 @@ check_project_config_binds() {
         ((i += 2))
         continue
         ;;
-      --home|--profile|--cwd|--host-root|--agent-tools|--agent-tools-dir|--agent|--persist|--cwd-alias)
+      --runtime-socket)
+        value="${args_ref[$((i + 1))]}"
+        policy_settings+=("runtime-socket $value")
+        has_dangerous=1
+        ((i += 2))
+        continue
+        ;;
+      --home|--profile|--cwd|--host-root|--agent-tools|--agent-tools-dir|--agent|--persist|--cwd-alias|--runtime-dir)
         value="${args_ref[$((i + 1))]}"
         ((i += 2))
         # Check project policy independently of defaults and later overrides:
         # these settings can restore access restricted by a trusted config.
         case "$mode:$value" in
-          --home:read|--home:write|--profile:local|--profile:external|--cwd:write|--host-root:read|--host-root:system|--agent-tools:read|--agent-tools:write|--agent-tools-dir:*|--agent:*)
+          --home:read|--home:write|--profile:local|--profile:external|--cwd:write|--host-root:read|--host-root:system|--agent-tools:read|--agent-tools:write|--agent-tools-dir:*|--agent:*|--runtime-dir:host)
             policy_settings+=("${mode#--} $value")
             has_dangerous=1
             ;;
         esac
         continue
         ;;
-      --real-ssh|--net)
+      --real-ssh|--net|--notify|--audio|--desktop)
         policy_settings+=("${mode#--}")
         has_dangerous=1
         ((i += 1))
@@ -1603,7 +1688,7 @@ pre_scan_args() {
         PROJECT_CONFIG_MODE="dangerous"
         ((i += 1))
         ;;
-      --profile|--agent|--cwd|--cwd-alias|--persist|--home|--host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--env|--unset-env|--dev-bind)
+      --profile|--agent|--cwd|--cwd-alias|--persist|--home|--host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--env|--unset-env|--dev-bind|--runtime-dir|--runtime-socket)
         # Option values and command arguments must not enable discovery.
         (( i + 1 < ${#original_args[@]} )) || die "$arg requires a value"
         ((i += 2))
@@ -1713,7 +1798,7 @@ expand_config_inputs() {
 
 is_wrapper_option() {
   case "$1" in
-    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--env|--unset-env|--hide|--rw-file|--ro-file|--dev-bind|-C|--project|-f|--find-config|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
+    --|--version|-b|--bind|--rw|-r|--ro-bind|--ro|--path|--env|--unset-env|--hide|--rw-file|--ro-file|--dev-bind|-C|--project|-f|--find-config|--profile|-p|--preset|--agent|--cwd|--workspace|--cwd-alias|--persist|--home|--host-root|--no-host-root|--agent-tools|--agent-tools-dir|--ssh-dir|--runtime-dir|--runtime-socket|--desktop|--notify|--audio|--net|--no-net|--real-ssh|--no-project-config|--yes-project-config|--allow-dangerous-project-config|-n|--dry-run|-h|--help)
       return 0
       ;;
     *)
@@ -1725,6 +1810,10 @@ is_wrapper_option() {
 PROJECT="${PROJECT:-$PWD}"
 
 REAL_HOME="$(realpath_m "$HOME")"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+[[ "$RUNTIME_DIR" == /* ]] || RUNTIME_DIR="/run/user/$UID"
+RUNTIME_DIR="$(realpath_m "$RUNTIME_DIR")"
+[[ "$RUNTIME_DIR" != "/" ]] || die "refusing to use / as XDG_RUNTIME_DIR"
 
 LIMEN_CONFIG_HOME="${LIMEN_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/limen}"
 LIMEN_STATE_HOME="${LIMEN_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/limen}"
@@ -1814,6 +1903,12 @@ PROJECT_CONFIG_SSH_DIR=""
 PROJECT_CONFIG_SSH_DIR_DANGEROUS=0
 PROJECT_CONFIG_FILE=""
 PROJECT_PRESET_DIR=""
+RUNTIME_MODE="private"
+RUNTIME_SOCKETS=()
+RUNTIME_SOCKET_ORIGINS=()
+NOTIFY=0
+AUDIO=0
+DESKTOP=0
 DRY_RUN=0
 
 ORIGINAL_ARGV=("$@")
@@ -1863,6 +1958,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --net|--no-net) SETTING_ORIGINS[net]="$CURRENT_ORIGIN" ;;
     --real-ssh) SETTING_ORIGINS[ssh-dir]="$CURRENT_ORIGIN" ;;
+    --runtime-dir) SETTING_ORIGINS[runtime-dir]="$CURRENT_ORIGIN" ;;
+    --notify) SETTING_ORIGINS[notify]="$CURRENT_ORIGIN" ;;
+    --audio) SETTING_ORIGINS[audio]="$CURRENT_ORIGIN" ;;
+    --desktop) SETTING_ORIGINS[desktop]="$CURRENT_ORIGIN" ;;
     --no-host-root) SETTING_ORIGINS[host-root]="$CURRENT_ORIGIN" ;;
     -C|--project|--workspace|--cwd-alias) SETTING_ORIGINS[project]="$CURRENT_ORIGIN" ;;
   esac
@@ -2207,6 +2306,43 @@ while [[ $# -gt 0 ]]; do
 
     --real-ssh)
       REAL_SSH=1
+      shift
+      ;;
+
+    --runtime-dir)
+      shift
+      [[ $# -gt 0 ]] || die "--runtime-dir requires one of: private, host"
+      case "$1" in
+        private|host)
+          RUNTIME_MODE="$1"
+          ;;
+        *)
+          die "--runtime-dir must be one of: private, host"
+          ;;
+      esac
+      shift
+      ;;
+
+    --runtime-socket)
+      shift
+      [[ $# -gt 0 ]] || die "--runtime-socket requires a name"
+      RUNTIME_SOCKETS+=("$1")
+      RUNTIME_SOCKET_ORIGINS+=("$CURRENT_ORIGIN")
+      shift
+      ;;
+
+    --notify)
+      NOTIFY=1
+      shift
+      ;;
+
+    --audio)
+      AUDIO=1
+      shift
+      ;;
+
+    --desktop)
+      DESKTOP=1
       shift
       ;;
 
@@ -2778,6 +2914,136 @@ for index in "${!EXTRA_DEVICES[@]}"; do
   DEVICE_BIND_ARGS+=(--dev-bind "$path" "$path")
 done
 
+# Sockets in the user runtime directory reach unsandboxed services: the D-Bus
+# session bus can start transient systemd units, and container sockets can
+# mount HOME. Hide the directory by default and expose selected sockets only.
+RUNTIME_ARGS=()
+RUNTIME_ENV_ARGS=()
+RUNTIME_EXPOSED=()
+MASKED_SOCKETS=()
+RUNTIME_PRIVATE=1
+NOTIFY_PROXY=0
+NOTIFY_BUS_ADDRESS=""
+
+add_runtime_socket() {
+  local name="$1" origin="$2" src component
+  [[ -n "$name" && "$name" != /* && "$name" != *[[:cntrl:]]* ]] || \
+    die "runtime-socket requires a name relative to $RUNTIME_DIR: $name ($origin)"
+  name="${name%/}"
+  [[ "/$name/" != */../* && "/$name/" != */./* && "$name" != *//* && -n "$name" ]] || \
+    die "runtime-socket name must not contain ., .., or empty components: $name ($origin)"
+  src="$RUNTIME_DIR/$name"
+  component="$src"
+  while [[ "$component" != "$RUNTIME_DIR" ]]; do
+    [[ ! -L "$component" ]] || die "runtime-socket path must not contain symlinks: $src ($origin)"
+    component="${component%/*}"
+  done
+  [[ -S "$src" || -d "$src" ]] || \
+    die "runtime-socket source is not an existing socket or directory: $src ($origin)"
+  MOUNT_ORIGINS["runtime|${#RUNTIME_ARGS[@]}"]="$origin"
+  RUNTIME_ARGS+=(--bind "$src" "$src")
+  RUNTIME_EXPOSED+=("$name [$origin]")
+}
+
+if [[ "$HOST_ROOT_MODE" == "read" && "$RUNTIME_MODE" == "host" ]]; then
+  RUNTIME_PRIVATE=0
+  [[ "$NOTIFY" == "0" && "$AUDIO" == "0" && "$DESKTOP" == "0" && "${#RUNTIME_SOCKETS[@]}" -eq 0 ]] || \
+    printf '%s: warning: runtime-dir host already exposes all runtime sockets; desktop, notify, audio, and runtime-socket are ignored\n' "$PROGRAM" >&2
+else
+  if [[ "$NOTIFY" == "1" || "$AUDIO" == "1" || "${#RUNTIME_SOCKETS[@]}" -gt 0 ]]; then
+    [[ -d "$RUNTIME_DIR" && ! -L "$RUNTIME_DIR" ]] || \
+      die "runtime directory is not available for notify, audio, or runtime-socket: $RUNTIME_DIR"
+  fi
+  if [[ -d "$RUNTIME_DIR" ]] && [[ "$HOST_ROOT_MODE" == "read" || "$NOTIFY" == "1" || "$AUDIO" == "1" || "$DESKTOP" == "1" || "${#RUNTIME_SOCKETS[@]}" -gt 0 ]]; then
+    MOUNT_ORIGINS["runtime|2"]="${SETTING_ORIGINS[runtime-dir]:-default private runtime directory}"
+    RUNTIME_ARGS+=(--perms 0700 --tmpfs "$RUNTIME_DIR")
+  fi
+  if [[ "$AUDIO" == "1" ]]; then
+    audio_found=0
+    for path in pipewire-0 pulse/native; do
+      if [[ -S "$RUNTIME_DIR/$path" ]]; then
+        add_runtime_socket "$path" "${SETTING_ORIGINS[audio]:-audio}; audio"
+        audio_found=1
+      fi
+    done
+    [[ "$audio_found" == "1" ]] || die "audio requested, but no PipeWire or PulseAudio socket exists in $RUNTIME_DIR"
+  fi
+  for index in "${!RUNTIME_SOCKETS[@]}"; do
+    add_runtime_socket "${RUNTIME_SOCKETS[$index]}" "${RUNTIME_SOCKET_ORIGINS[$index]}"
+  done
+  # The desktop bundle grants whichever low-risk services exist and skips the
+  # rest, so one global setting works across sessions and machines.
+  if [[ "$DESKTOP" == "1" && -d "$RUNTIME_DIR" && ! -L "$RUNTIME_DIR" ]]; then
+    desktop_origin="${SETTING_ORIGINS[desktop]:-desktop}; desktop"
+    if [[ "$AUDIO" == "0" ]]; then
+      for path in pipewire-0 pulse/native; do
+        [[ ! -S "$RUNTIME_DIR/$path" ]] || add_runtime_socket "$path" "$desktop_origin"
+      done
+    fi
+    wayland="${WAYLAND_DISPLAY:-}"
+    wayland="${wayland#"$RUNTIME_DIR/"}"
+    if [[ -n "$wayland" && "$wayland" != */* && -S "$RUNTIME_DIR/$wayland" ]]; then
+      add_runtime_socket "$wayland" "$desktop_origin"
+    fi
+    if [[ "$NOTIFY" == "0" ]]; then
+      if command -v xdg-dbus-proxy >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" || -S "$RUNTIME_DIR/bus" ]]; then
+        NOTIFY=1
+        SETTING_ORIGINS[notify]="$desktop_origin"
+      else
+        printf '%s: warning: desktop notifications unavailable (needs xdg-dbus-proxy and a session bus)\n' "$PROGRAM" >&2
+      fi
+    fi
+  fi
+  if [[ "$NOTIFY" == "1" ]]; then
+    command -v xdg-dbus-proxy >/dev/null 2>&1 || die "notify requires xdg-dbus-proxy"
+    NOTIFY_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ -z "$NOTIFY_BUS_ADDRESS" && -S "$RUNTIME_DIR/bus" ]]; then
+      NOTIFY_BUS_ADDRESS="unix:path=$RUNTIME_DIR/bus"
+    fi
+    [[ -n "$NOTIFY_BUS_ADDRESS" ]] || die "notify requires a D-Bus session bus"
+    NOTIFY_PROXY=1
+    RUNTIME_ENV_ARGS+=(--setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$RUNTIME_DIR/bus")
+  else
+    RUNTIME_ENV_ARGS+=(--unsetenv DBUS_SESSION_BUS_ADDRESS)
+  fi
+fi
+
+# Rootful container engines grant root-equivalent access to group members.
+if [[ "$HOST_ROOT_MODE" == "read" && "$RUNTIME_PRIVATE" == "1" ]]; then
+  for path in /run/docker.sock /var/run/docker.sock; do
+    path="$(realpath_m "$path")"
+    [[ -S "$path" ]] || continue
+    path_is_or_under "$path" "$RUNTIME_DIR" && continue
+    [[ " ${MASKED_SOCKETS[*]} " != *" $path "* ]] || continue
+    MASKED_SOCKETS+=("$path")
+    MOUNT_ORIGINS["runtime|${#RUNTIME_ARGS[@]}"]="automatic container socket mask"
+    RUNTIME_ARGS+=(--ro-bind /dev/null "$path")
+  done
+fi
+
+start_notify_proxy() {
+  local dir sync_tmp sync_w sync_r
+  dir="$(mktemp -d "$RUNTIME_DIR/limen-dbus.XXXXXX")" || die "cannot create D-Bus proxy directory"
+  mkfifo -m 600 "$dir/sync" || die "cannot create D-Bus proxy sync pipe"
+  # Give the proxy a write-only end; it exits once Bubblewrap and the sandbox
+  # close every read end.
+  exec {sync_tmp}<>"$dir/sync"
+  exec {sync_w}>"$dir/sync"
+  exec {sync_r}<"$dir/sync"
+  exec {sync_tmp}<&-
+  rm -f -- "$dir/sync"
+  (
+    exec {sync_r}<&- </dev/null
+    trap '' INT QUIT TSTP
+    xdg-dbus-proxy "$NOTIFY_BUS_ADDRESS" "$dir/bus" --filter \
+      --talk=org.freedesktop.Notifications --fd="$sync_w" || true
+    rm -rf -- "$dir"
+  ) &
+  exec {sync_w}>&-
+  IFS= read -r -N 1 -t 10 -u "$sync_r" _ || die "D-Bus notification proxy did not start"
+  RUNTIME_ARGS+=(--bind "$dir/bus" "$RUNTIME_DIR/bus")
+}
+
 validate_symlink_binds
 
 # Parent directory mounts must precede the project mount. Keep exact-path and
@@ -2898,7 +3164,14 @@ print_symlink_binds >&2
 for path in "${PENDING_BIND_DIRS[@]}"; do
   mkdir -p -- "$path" || die "could not create bind directory: $path"
 done
+if [[ "$RUNTIME_PRIVATE" == "1" && "$DESKTOP" == "0" && "$NOTIFY_PROXY" == "0" &&
+  -n "${DBUS_SESSION_BUS_ADDRESS:-}" && -z "${SETTING_ORIGINS[runtime-dir]:-}" && -t 2 ]]; then
+  printf '%s: desktop session services are hidden; use --desktop or "desktop" in config (see --runtime-dir)\n' "$PROGRAM" >&2
+fi
 prepare_state
+if [[ "$NOTIFY_PROXY" == "1" ]]; then
+  start_notify_proxy
+fi
 pin_directory_binds LIMEN_STATE_BIND_ARGS
 pin_directory_binds SSH_BIND_ARGS
 pin_directory_binds PROJECT_ANCESTOR_BIND_ARGS
@@ -2920,6 +3193,7 @@ BWRAP_CMD=(
 
   --tmpfs /tmp
   --tmpfs /var/tmp
+  "${RUNTIME_ARGS[@]}"
 
   "${HOME_MOUNT_ARGS[@]}"
   "${SETUP_ROOT_BIND_ARGS[@]}"
@@ -2933,6 +3207,7 @@ BWRAP_CMD=(
   "${FILE_BIND_ARGS[@]}"
   "${HIDE_RO_ARGS[@]}"
 
+  "${RUNTIME_ENV_ARGS[@]}"
   "${USER_ENV_ARGS[@]}"
   --setenv HOME "$REAL_HOME"
   "${BWRAP_ENV_ARGS[@]}"
