@@ -343,7 +343,9 @@ When upgrading an existing setup:
 - Start new sessions to use the fixes. Already-running sessions retain their
   original mounts and process namespace.
 
-See the [changelog](CHANGELOG.md) for the complete list of changes.
+See the [review resolutions](REVIEW-FINDINGS-2026-11-03.md#resolution-update--2026-11-06)
+for all fourteen findings and their regression coverage, and the
+[changelog](CHANGELOG.md) for the complete list of changes.
 
 ## Quick Start
 
@@ -1142,6 +1144,11 @@ limen --help
 ```
 
 ## Development
+
+For the proposed addition of files and directories to running sessions, see
+[Adding files and directories to running Limen sessions](LIVE-MOUNTS.md).
+The design includes a successful local feasibility experiment; the feature is
+not implemented yet.
 
 Testing needs the runtime requirements above, `setsid` from util-linux, and
 OpenSSH's `ssh` client for the SSH regressions. Install ShellCheck for static
